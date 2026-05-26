@@ -19,9 +19,20 @@ V2_CRC_OFFSET :: 17
 V2_CRC_BODY_OFFSET :: 21
 
 // Record_Batch represents a single v2 record batch as it appears on the
-// Kafka wire. last_offset_delta, first_timestamp, max_timestamp and
-// base_sequence are derived from the records on encode; callers normally
-// leave them at zero.
+// Kafka wire. last_offset_delta, first_timestamp and max_timestamp are
+// derived from the records on encode; callers normally leave them at
+// zero.
+//
+// partition_leader_epoch, producer_id, producer_epoch and base_sequence
+// are encoded straight from the struct. Kafka's "unset" sentinel for all
+// four is -1; callers that are not running a transactional producer
+// should set them explicitly (the Odin zero value 0 would otherwise be
+// emitted on the wire, which is a legal but unusual choice that disables
+// idempotence).
+//
+// Each Record's offset is informational on encode: the broker assigns
+// the final offset on append. encode_record_batch_v2 derives the wire
+// offsetDelta from each record's index in the slice, mirroring upstream.
 Record_Batch :: struct {
 	base_offset:            i64,
 	partition_leader_epoch: i32,
