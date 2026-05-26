@@ -165,6 +165,36 @@ test_record_batch_v2_crc_mismatch :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_record_batch_v2_rejects_negative_length :: proc(t: ^testing.T) {
+	// A batch_length below 9 produces a backwards CRC slice. The decoder
+	// must surface .Invalid_Length rather than panicking.
+	now_kafka := time_to_kafka(time.now())
+	original := Record_Batch {
+		first_timestamp        = now_kafka,
+		partition_leader_epoch = -1,
+		producer_id            = -1,
+		producer_epoch         = -1,
+		base_sequence          = -1,
+		records = []Record {
+			{offset = 0, time = kafka_to_time(now_kafka), value = transmute([]u8)string("payload")},
+		},
+	}
+
+	w := wire_writer_make()
+	defer wire_writer_destroy(&w)
+	testing.expect(t, encode_record_batch_v2(&w, &original) == .None, "encode")
+
+	// Stomp the batch_length field at offset 8 with 0 (below the 9-byte
+	// minimum).
+	write_i32_at(&w, 8, 0)
+
+	r := wire_reader_make(wire_writer_bytes(&w))
+	decoded, derr := decode_record_batch_v2(&r)
+	defer record_batch_destroy(&decoded)
+	testing.expectf(t, derr == .Invalid_Length, "expected .Invalid_Length, got %v", derr)
+}
+
+@(test)
 test_record_batch_v2_unsupported_magic :: proc(t: ^testing.T) {
 	now_kafka := time_to_kafka(time.now())
 	original := Record_Batch {

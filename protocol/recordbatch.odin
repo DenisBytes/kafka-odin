@@ -171,8 +171,13 @@ decode_record_batch_v2_internal :: proc(r: ^Wire_Reader, allocator := context.al
 
 	body_start := start + V2_CRC_BODY_OFFSET
 	body_end := start + 12 + int(batch_length)
-	if body_end > len(r.buf) {
-		err = .Buffer_Too_Small
+	// batch_length covers everything from partition_leader_epoch onward
+	// (V2_CRC_BODY_OFFSET - 12 = 9 bytes of pre-CRC header plus the CRC's
+	// own 4 bytes), so any batch_length below 9 is malformed and would
+	// produce a backwards CRC slice. Reject malformed input with
+	// .Invalid_Length rather than panicking on the slice.
+	if batch_length < 9 || body_end > len(r.buf) {
+		err = batch_length < 9 ? .Invalid_Length : .Buffer_Too_Small
 		return
 	}
 	if crc32c(r.buf[body_start:body_end]) != expected_crc {
