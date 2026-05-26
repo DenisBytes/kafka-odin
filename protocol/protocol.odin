@@ -139,11 +139,13 @@ api_key_name :: proc(k: Api_Key, allocator := context.allocator) -> string {
 
 // Wire_Error reports why an encode or decode operation failed.
 Wire_Error :: enum {
-	None             = 0,
-	Buffer_Too_Small = 1,
-	Invalid_Length   = 2,
-	Invalid_Utf8     = 3,
-	Varint_Overflow  = 4,
+	None                 = 0,
+	Buffer_Too_Small     = 1,
+	Invalid_Length       = 2,
+	Invalid_Utf8         = 3,
+	Varint_Overflow      = 4,
+	Crc_Mismatch         = 5,
+	Unsupported_Version  = 6,
 }
 
 // Wire_Reader consumes a Kafka wire-format message from a fixed byte slice.
@@ -384,6 +386,32 @@ wire_writer_bytes :: proc(w: ^Wire_Writer) -> []u8 {
 	return w.buf[:]
 }
 
+// write_i32_at overwrites a big-endian 32-bit signed integer at offset. The
+// buffer must already contain at least offset+4 bytes; the procedure
+// performs no bounds growth. Use this to patch placeholder values after the
+// total size of a self-describing message is known.
+write_i32_at :: proc(w: ^Wire_Writer, offset: int, v: i32) {
+	u := u32(v)
+	w.buf[offset]     = u8(u >> 24)
+	w.buf[offset + 1] = u8(u >> 16)
+	w.buf[offset + 2] = u8(u >> 8)
+	w.buf[offset + 3] = u8(u)
+}
+
+// write_i64_at overwrites a big-endian 64-bit signed integer at offset. The
+// buffer must already contain at least offset+8 bytes.
+write_i64_at :: proc(w: ^Wire_Writer, offset: int, v: i64) {
+	u := u64(v)
+	w.buf[offset]     = u8(u >> 56)
+	w.buf[offset + 1] = u8(u >> 48)
+	w.buf[offset + 2] = u8(u >> 40)
+	w.buf[offset + 3] = u8(u >> 32)
+	w.buf[offset + 4] = u8(u >> 24)
+	w.buf[offset + 5] = u8(u >> 16)
+	w.buf[offset + 6] = u8(u >> 8)
+	w.buf[offset + 7] = u8(u)
+}
+
 // write_i8 appends a signed byte.
 write_i8 :: proc(w: ^Wire_Writer, v: i8) {
 	append(&w.buf, u8(v))
@@ -413,6 +441,23 @@ write_i64 :: proc(w: ^Wire_Writer, v: i64) {
 		u8(u >> 56), u8(u >> 48), u8(u >> 40), u8(u >> 32),
 		u8(u >> 24), u8(u >> 16), u8(u >> 8),  u8(u),
 	)
+}
+
+// uvarint_size returns the number of bytes uvarint encoding of v occupies.
+uvarint_size :: proc(v: u64) -> int {
+	u := v
+	n := 1
+	for u >= 0x80 {
+		u >>= 7
+		n += 1
+	}
+	return n
+}
+
+// varint_size returns the number of bytes the zigzag+varint encoding of v
+// occupies.
+varint_size :: proc(v: i64) -> int {
+	return uvarint_size(u64((v << 1) ~ (v >> 63)))
 }
 
 // write_uvarint appends an unsigned LEB128 varint.
@@ -510,11 +555,13 @@ write_compact_array_len :: proc(w: ^Wire_Writer, n: int, is_null: bool = false) 
 // wire_error_string returns a short human-readable description of a Wire_Error.
 wire_error_string :: proc(e: Wire_Error) -> string {
 	switch e {
-	case .None:             return "ok"
-	case .Buffer_Too_Small: return "buffer too small"
-	case .Invalid_Length:   return "invalid length"
-	case .Invalid_Utf8:     return "invalid utf-8"
-	case .Varint_Overflow:  return "varint overflow"
+	case .None:                return "ok"
+	case .Buffer_Too_Small:    return "buffer too small"
+	case .Invalid_Length:      return "invalid length"
+	case .Invalid_Utf8:        return "invalid utf-8"
+	case .Varint_Overflow:     return "varint overflow"
+	case .Crc_Mismatch:        return "crc mismatch"
+	case .Unsupported_Version: return "unsupported version"
 	}
 	return fmt.tprintf("wire error %d", int(e))
 }
