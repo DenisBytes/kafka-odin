@@ -1,7 +1,16 @@
+PACKAGES = protocol kafka
+
+check:
+	@for pkg in $(PACKAGES); do \
+		echo "==> odin check $$pkg"; \
+		odin check $$pkg -vet -strict-style -no-entry-point || exit 1; \
+	done
+
 test:
-	KAFKA_SKIP_NETTEST=1 \
-	odin test ./protocol/... -vet -strict-style && \
-	odin test ./kafka/... -vet -strict-style
+	@for pkg in $(PACKAGES); do \
+		echo "==> odin test $$pkg"; \
+		KAFKA_SKIP_NETTEST=1 odin test $$pkg || exit 1; \
+	done
 
 docker:
 	docker compose up -d

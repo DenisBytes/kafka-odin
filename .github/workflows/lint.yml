@@ -17,5 +17,5 @@ jobs:
           release: nightly
       - name: odin version
         run: odin version
-      - name: odin check kafka
-        run: odin check kafka -vet -strict-style -no-entry-point
+      - name: odin check
+        run: make check

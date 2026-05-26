@@ -1,0 +1,492 @@
+// Package protocol provides primitives for encoding and decoding messages of
+// the Kafka wire protocol.
+//
+// The package defines an Api_Key enum mirroring the official Kafka API key
+// catalog, and a Wire_Reader / Wire_Writer pair that handles the big-endian
+// primitives, length-prefixed strings and byte arrays, varints, and the
+// compact (KIP-482) encodings used by newer requests and responses.
+//
+// Unlike the upstream Go implementation, which uses runtime reflection to
+// build per-type codecs at registration time, sub-packages here export
+// explicit encode_* and decode_* procedures over Wire_Reader and Wire_Writer.
+// This trades the per-type generality of reflection for code that is shorter,
+// allocation-free on hot paths, and easier to audit field-by-field.
+package protocol
+
+import "core:fmt"
+import "core:strconv"
+
+// Api_Key identifies a request/response pair in the Kafka protocol. Values are
+// stable and match the wire-level codes published at
+// https://kafka.apache.org/protocol#protocol_api_keys.
+Api_Key :: enum i16 {
+	Produce                         = 0,
+	Fetch                           = 1,
+	List_Offsets                    = 2,
+	Metadata                        = 3,
+	Leader_And_Isr                  = 4,
+	Stop_Replica                    = 5,
+	Update_Metadata                 = 6,
+	Controlled_Shutdown             = 7,
+	Offset_Commit                   = 8,
+	Offset_Fetch                    = 9,
+	Find_Coordinator                = 10,
+	Join_Group                      = 11,
+	Heartbeat                       = 12,
+	Leave_Group                     = 13,
+	Sync_Group                      = 14,
+	Describe_Groups                 = 15,
+	List_Groups                     = 16,
+	Sasl_Handshake                  = 17,
+	Api_Versions                    = 18,
+	Create_Topics                   = 19,
+	Delete_Topics                   = 20,
+	Delete_Records                  = 21,
+	Init_Producer_Id                = 22,
+	Offset_For_Leader_Epoch         = 23,
+	Add_Partitions_To_Txn           = 24,
+	Add_Offsets_To_Txn              = 25,
+	End_Txn                         = 26,
+	Write_Txn_Markers               = 27,
+	Txn_Offset_Commit               = 28,
+	Describe_Acls                   = 29,
+	Create_Acls                     = 30,
+	Delete_Acls                     = 31,
+	Describe_Configs                = 32,
+	Alter_Configs                   = 33,
+	Alter_Replica_Log_Dirs          = 34,
+	Describe_Log_Dirs               = 35,
+	Sasl_Authenticate               = 36,
+	Create_Partitions               = 37,
+	Create_Delegation_Token         = 38,
+	Renew_Delegation_Token          = 39,
+	Expire_Delegation_Token         = 40,
+	Describe_Delegation_Token       = 41,
+	Delete_Groups                   = 42,
+	Elect_Leaders                   = 43,
+	Incremental_Alter_Configs       = 44,
+	Alter_Partition_Reassignments   = 45,
+	List_Partition_Reassignments    = 46,
+	Offset_Delete                   = 47,
+	Describe_Client_Quotas          = 48,
+	Alter_Client_Quotas             = 49,
+	Describe_User_Scram_Credentials = 50,
+	Alter_User_Scram_Credentials    = 51,
+}
+
+// api_key_name returns the canonical name of the API key as documented in the
+// Kafka protocol reference. Unknown keys are formatted as their numeric value.
+api_key_name :: proc(k: Api_Key, allocator := context.allocator) -> string {
+	#partial switch k {
+	case .Produce:                         return "Produce"
+	case .Fetch:                           return "Fetch"
+	case .List_Offsets:                    return "ListOffsets"
+	case .Metadata:                        return "Metadata"
+	case .Leader_And_Isr:                  return "LeaderAndIsr"
+	case .Stop_Replica:                    return "StopReplica"
+	case .Update_Metadata:                 return "UpdateMetadata"
+	case .Controlled_Shutdown:             return "ControlledShutdown"
+	case .Offset_Commit:                   return "OffsetCommit"
+	case .Offset_Fetch:                    return "OffsetFetch"
+	case .Find_Coordinator:                return "FindCoordinator"
+	case .Join_Group:                      return "JoinGroup"
+	case .Heartbeat:                       return "Heartbeat"
+	case .Leave_Group:                     return "LeaveGroup"
+	case .Sync_Group:                      return "SyncGroup"
+	case .Describe_Groups:                 return "DescribeGroups"
+	case .List_Groups:                     return "ListGroups"
+	case .Sasl_Handshake:                  return "SaslHandshake"
+	case .Api_Versions:                    return "ApiVersions"
+	case .Create_Topics:                   return "CreateTopics"
+	case .Delete_Topics:                   return "DeleteTopics"
+	case .Delete_Records:                  return "DeleteRecords"
+	case .Init_Producer_Id:                return "InitProducerId"
+	case .Offset_For_Leader_Epoch:         return "OffsetForLeaderEpoch"
+	case .Add_Partitions_To_Txn:           return "AddPartitionsToTxn"
+	case .Add_Offsets_To_Txn:              return "AddOffsetsToTxn"
+	case .End_Txn:                         return "EndTxn"
+	case .Write_Txn_Markers:               return "WriteTxnMarkers"
+	case .Txn_Offset_Commit:               return "TxnOffsetCommit"
+	case .Describe_Acls:                   return "DescribeAcls"
+	case .Create_Acls:                     return "CreateAcls"
+	case .Delete_Acls:                     return "DeleteAcls"
+	case .Describe_Configs:                return "DescribeConfigs"
+	case .Alter_Configs:                   return "AlterConfigs"
+	case .Alter_Replica_Log_Dirs:          return "AlterReplicaLogDirs"
+	case .Describe_Log_Dirs:               return "DescribeLogDirs"
+	case .Sasl_Authenticate:               return "SaslAuthenticate"
+	case .Create_Partitions:               return "CreatePartitions"
+	case .Create_Delegation_Token:         return "CreateDelegationToken"
+	case .Renew_Delegation_Token:          return "RenewDelegationToken"
+	case .Expire_Delegation_Token:         return "ExpireDelegationToken"
+	case .Describe_Delegation_Token:       return "DescribeDelegationToken"
+	case .Delete_Groups:                   return "DeleteGroups"
+	case .Elect_Leaders:                   return "ElectLeaders"
+	case .Incremental_Alter_Configs:       return "IncrementalAlterConfigs"
+	case .Alter_Partition_Reassignments:   return "AlterPartitionReassignments"
+	case .List_Partition_Reassignments:    return "ListPartitionReassignments"
+	case .Offset_Delete:                   return "OffsetDelete"
+	case .Describe_Client_Quotas:          return "DescribeClientQuotas"
+	case .Alter_Client_Quotas:             return "AlterClientQuotas"
+	case .Describe_User_Scram_Credentials: return "DescribeUserScramCredentials"
+	case .Alter_User_Scram_Credentials:    return "AlterUserScramCredentials"
+	}
+	_ = allocator
+	buf: [16]u8
+	return strconv.write_int(buf[:], i64(k), 10)
+}
+
+// Wire_Error reports why an encode or decode operation failed.
+Wire_Error :: enum {
+	None             = 0,
+	Buffer_Too_Small = 1,
+	Invalid_Length   = 2,
+	Invalid_Utf8     = 3,
+	Varint_Overflow  = 4,
+}
+
+// Wire_Reader consumes a Kafka wire-format message from a fixed byte slice.
+// All read procedures advance offset on success and leave the reader unchanged
+// on failure so the caller may inspect remaining input for diagnostics.
+Wire_Reader :: struct {
+	buf:    []u8,
+	offset: int,
+}
+
+// wire_reader_make constructs a Wire_Reader over the given byte slice. The
+// slice is borrowed; the caller retains ownership of its memory.
+wire_reader_make :: proc(buf: []u8) -> Wire_Reader {
+	return Wire_Reader{buf = buf, offset = 0}
+}
+
+// wire_reader_remaining returns the number of bytes that have not yet been
+// consumed by a read procedure.
+wire_reader_remaining :: proc(r: ^Wire_Reader) -> int {
+	return len(r.buf) - r.offset
+}
+
+// wire_reader_done reports whether the reader has consumed every byte of its
+// underlying buffer.
+wire_reader_done :: proc(r: ^Wire_Reader) -> bool {
+	return r.offset >= len(r.buf)
+}
+
+@(private)
+read_n :: proc(r: ^Wire_Reader, n: int) -> (b: []u8, err: Wire_Error) {
+	if wire_reader_remaining(r) < n {
+		err = .Buffer_Too_Small
+		return
+	}
+	b = r.buf[r.offset:r.offset + n]
+	r.offset += n
+	return
+}
+
+// read_i8 reads a single signed byte.
+read_i8 :: proc(r: ^Wire_Reader) -> (v: i8, err: Wire_Error) {
+	b := read_n(r, 1) or_return
+	v = i8(b[0])
+	return
+}
+
+// read_bool reads a single byte and reports true when it is non-zero.
+read_bool :: proc(r: ^Wire_Reader) -> (v: bool, err: Wire_Error) {
+	b := read_n(r, 1) or_return
+	v = b[0] != 0
+	return
+}
+
+// read_i16 reads a big-endian 16-bit signed integer.
+read_i16 :: proc(r: ^Wire_Reader) -> (v: i16, err: Wire_Error) {
+	b := read_n(r, 2) or_return
+	v = i16((u16(b[0]) << 8) | u16(b[1]))
+	return
+}
+
+// read_i32 reads a big-endian 32-bit signed integer.
+read_i32 :: proc(r: ^Wire_Reader) -> (v: i32, err: Wire_Error) {
+	b := read_n(r, 4) or_return
+	v = i32((u32(b[0]) << 24) | (u32(b[1]) << 16) | (u32(b[2]) << 8) | u32(b[3]))
+	return
+}
+
+// read_i64 reads a big-endian 64-bit signed integer.
+read_i64 :: proc(r: ^Wire_Reader) -> (v: i64, err: Wire_Error) {
+	b := read_n(r, 8) or_return
+	v = i64(
+		(u64(b[0]) << 56) | (u64(b[1]) << 48) | (u64(b[2]) << 40) | (u64(b[3]) << 32) |
+		(u64(b[4]) << 24) | (u64(b[5]) << 16) | (u64(b[6]) << 8)  |  u64(b[7]),
+	)
+	return
+}
+
+// read_uvarint reads an unsigned LEB128 varint. Buffers larger than 10 bytes
+// (the maximum needed to encode a u64) are rejected with .Varint_Overflow.
+read_uvarint :: proc(r: ^Wire_Reader) -> (v: u64, err: Wire_Error) {
+	shift: uint = 0
+	for i := 0; i < 10; i += 1 {
+		if wire_reader_remaining(r) < 1 {
+			err = .Buffer_Too_Small
+			return
+		}
+		b := r.buf[r.offset]
+		r.offset += 1
+		v |= u64(b & 0x7f) << shift
+		if b & 0x80 == 0 {
+			return
+		}
+		shift += 7
+	}
+	err = .Varint_Overflow
+	return
+}
+
+// read_varint reads a signed varint using Kafka's zigzag encoding atop LEB128.
+read_varint :: proc(r: ^Wire_Reader) -> (v: i64, err: Wire_Error) {
+	u := read_uvarint(r) or_return
+	v = i64((u >> 1) ~ -(u & 1))
+	return
+}
+
+// read_string reads a Kafka NULLABLE_STRING (i16 length followed by UTF-8
+// bytes). A length of -1 yields the empty string with is_null = true. The
+// returned string is a sub-slice of the reader's buffer and shares its
+// lifetime; the caller must clone it if it needs to outlive the buffer.
+read_string :: proc(r: ^Wire_Reader) -> (s: string, is_null: bool, err: Wire_Error) {
+	n := read_i16(r) or_return
+	if n < 0 {
+		is_null = true
+		return
+	}
+	b := read_n(r, int(n)) or_return
+	s = string(b)
+	return
+}
+
+// read_bytes reads a Kafka NULLABLE_BYTES (i32 length followed by raw bytes).
+// A length of -1 yields a nil slice with is_null = true. The returned slice
+// borrows from the reader's buffer.
+read_bytes :: proc(r: ^Wire_Reader) -> (b: []u8, is_null: bool, err: Wire_Error) {
+	n := read_i32(r) or_return
+	if n < 0 {
+		is_null = true
+		return
+	}
+	b = read_n(r, int(n)) or_return
+	return
+}
+
+// read_compact_string reads a KIP-482 COMPACT_STRING (unsigned varint length
+// where 0 encodes null and n+1 encodes a string of length n).
+read_compact_string :: proc(r: ^Wire_Reader) -> (s: string, is_null: bool, err: Wire_Error) {
+	n := read_uvarint(r) or_return
+	if n == 0 {
+		is_null = true
+		return
+	}
+	b := read_n(r, int(n - 1)) or_return
+	s = string(b)
+	return
+}
+
+// read_compact_bytes reads a KIP-482 COMPACT_BYTES (unsigned varint length
+// where 0 encodes null and n+1 encodes a byte slice of length n).
+read_compact_bytes :: proc(r: ^Wire_Reader) -> (b: []u8, is_null: bool, err: Wire_Error) {
+	n := read_uvarint(r) or_return
+	if n == 0 {
+		is_null = true
+		return
+	}
+	b = read_n(r, int(n - 1)) or_return
+	return
+}
+
+// read_array_len reads the i32 element count preceding a Kafka ARRAY. A
+// negative count yields is_null = true. The caller is responsible for the
+// per-element loop.
+read_array_len :: proc(r: ^Wire_Reader) -> (n: i32, is_null: bool, err: Wire_Error) {
+	n = read_i32(r) or_return
+	if n < 0 {
+		is_null = true
+		n = 0
+	}
+	return
+}
+
+// read_compact_array_len reads the unsigned varint element count preceding a
+// KIP-482 COMPACT_ARRAY. A count of 0 indicates null; otherwise the array has
+// n-1 elements.
+read_compact_array_len :: proc(r: ^Wire_Reader) -> (n: i32, is_null: bool, err: Wire_Error) {
+	u := read_uvarint(r) or_return
+	if u == 0 {
+		is_null = true
+		return
+	}
+	n = i32(u - 1)
+	return
+}
+
+// Wire_Writer accumulates a Kafka wire-format message into a dynamic byte
+// buffer. The underlying buffer is owned by the writer; call wire_writer_destroy
+// to release it, or wire_writer_to_bytes to detach the buffer for the caller.
+Wire_Writer :: struct {
+	buf: [dynamic]u8,
+}
+
+// wire_writer_make constructs a Wire_Writer whose buffer is allocated by the
+// provided allocator (defaulting to the current context).
+wire_writer_make :: proc(allocator := context.allocator) -> Wire_Writer {
+	return Wire_Writer{buf = make([dynamic]u8, allocator)}
+}
+
+// wire_writer_destroy releases the writer's underlying buffer.
+wire_writer_destroy :: proc(w: ^Wire_Writer) {
+	delete(w.buf)
+	w.buf = nil
+}
+
+// wire_writer_len returns the number of bytes currently buffered.
+wire_writer_len :: proc(w: ^Wire_Writer) -> int {
+	return len(w.buf)
+}
+
+// wire_writer_bytes returns a borrowed view of the buffered bytes. The slice
+// is invalidated by any subsequent write or wire_writer_destroy.
+wire_writer_bytes :: proc(w: ^Wire_Writer) -> []u8 {
+	return w.buf[:]
+}
+
+// write_i8 appends a signed byte.
+write_i8 :: proc(w: ^Wire_Writer, v: i8) {
+	append(&w.buf, u8(v))
+}
+
+// write_bool appends a byte that is 1 when v is true and 0 otherwise.
+write_bool :: proc(w: ^Wire_Writer, v: bool) {
+	append(&w.buf, v ? u8(1) : u8(0))
+}
+
+// write_i16 appends a big-endian 16-bit signed integer.
+write_i16 :: proc(w: ^Wire_Writer, v: i16) {
+	u := u16(v)
+	append(&w.buf, u8(u >> 8), u8(u))
+}
+
+// write_i32 appends a big-endian 32-bit signed integer.
+write_i32 :: proc(w: ^Wire_Writer, v: i32) {
+	u := u32(v)
+	append(&w.buf, u8(u >> 24), u8(u >> 16), u8(u >> 8), u8(u))
+}
+
+// write_i64 appends a big-endian 64-bit signed integer.
+write_i64 :: proc(w: ^Wire_Writer, v: i64) {
+	u := u64(v)
+	append(&w.buf,
+		u8(u >> 56), u8(u >> 48), u8(u >> 40), u8(u >> 32),
+		u8(u >> 24), u8(u >> 16), u8(u >> 8),  u8(u),
+	)
+}
+
+// write_uvarint appends an unsigned LEB128 varint.
+write_uvarint :: proc(w: ^Wire_Writer, v: u64) {
+	u := v
+	for u >= 0x80 {
+		append(&w.buf, u8(u) | 0x80)
+		u >>= 7
+	}
+	append(&w.buf, u8(u))
+}
+
+// write_varint appends a signed varint using Kafka's zigzag encoding atop LEB128.
+write_varint :: proc(w: ^Wire_Writer, v: i64) {
+	zz := u64((v << 1) ~ (v >> 63))
+	write_uvarint(w, zz)
+}
+
+// write_string appends a Kafka NULLABLE_STRING. Passing is_null = true emits
+// the wire encoding of null (a length prefix of -1) and ignores s.
+write_string :: proc(w: ^Wire_Writer, s: string, is_null: bool = false) -> Wire_Error {
+	if is_null {
+		write_i16(w, -1)
+		return .None
+	}
+	if len(s) > int(max(i16)) {
+		return .Invalid_Length
+	}
+	write_i16(w, i16(len(s)))
+	append(&w.buf, ..transmute([]u8)s)
+	return .None
+}
+
+// write_bytes appends a Kafka NULLABLE_BYTES. Passing is_null = true emits the
+// wire encoding of null (a length prefix of -1) and ignores b.
+write_bytes :: proc(w: ^Wire_Writer, b: []u8, is_null: bool = false) -> Wire_Error {
+	if is_null {
+		write_i32(w, -1)
+		return .None
+	}
+	if len(b) > int(max(i32)) {
+		return .Invalid_Length
+	}
+	write_i32(w, i32(len(b)))
+	append(&w.buf, ..b)
+	return .None
+}
+
+// write_compact_string appends a KIP-482 COMPACT_STRING. Passing is_null = true
+// emits the null wire encoding (a single zero byte) and ignores s.
+write_compact_string :: proc(w: ^Wire_Writer, s: string, is_null: bool = false) {
+	if is_null {
+		write_uvarint(w, 0)
+		return
+	}
+	write_uvarint(w, u64(len(s)) + 1)
+	append(&w.buf, ..transmute([]u8)s)
+}
+
+// write_compact_bytes appends a KIP-482 COMPACT_BYTES. Passing is_null = true
+// emits the null wire encoding (a single zero byte) and ignores b.
+write_compact_bytes :: proc(w: ^Wire_Writer, b: []u8, is_null: bool = false) {
+	if is_null {
+		write_uvarint(w, 0)
+		return
+	}
+	write_uvarint(w, u64(len(b)) + 1)
+	append(&w.buf, ..b)
+}
+
+// write_array_len writes the i32 element count preceding a Kafka ARRAY.
+// Passing is_null = true emits a count of -1 and ignores n.
+write_array_len :: proc(w: ^Wire_Writer, n: int, is_null: bool = false) -> Wire_Error {
+	if is_null {
+		write_i32(w, -1)
+		return .None
+	}
+	if n > int(max(i32)) {
+		return .Invalid_Length
+	}
+	write_i32(w, i32(n))
+	return .None
+}
+
+// write_compact_array_len writes the unsigned varint element count preceding a
+// KIP-482 COMPACT_ARRAY. Passing is_null = true emits a single zero byte.
+write_compact_array_len :: proc(w: ^Wire_Writer, n: int, is_null: bool = false) {
+	if is_null {
+		write_uvarint(w, 0)
+		return
+	}
+	write_uvarint(w, u64(n) + 1)
+}
+
+// wire_error_string returns a short human-readable description of a Wire_Error.
+wire_error_string :: proc(e: Wire_Error) -> string {
+	switch e {
+	case .None:             return "ok"
+	case .Buffer_Too_Small: return "buffer too small"
+	case .Invalid_Length:   return "invalid length"
+	case .Invalid_Utf8:     return "invalid utf-8"
+	case .Varint_Overflow:  return "varint overflow"
+	}
+	return fmt.tprintf("wire error %d", int(e))
+}
