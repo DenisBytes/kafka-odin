@@ -14,7 +14,6 @@
 package protocol
 
 import "core:fmt"
-import "core:strconv"
 import "core:strings"
 
 // Api_Key identifies a request/response pair in the Kafka protocol. Values are
@@ -76,7 +75,10 @@ Api_Key :: enum i16 {
 }
 
 // api_key_name returns the canonical name of the API key as documented in the
-// Kafka protocol reference. Unknown keys are formatted as their numeric value.
+// Kafka protocol reference. Unknown keys are formatted as their numeric
+// decimal value; that fallback string is allocated using the provided
+// allocator and owned by the caller. Names of well-known keys are static
+// string literals and need not be freed.
 api_key_name :: proc(k: Api_Key, allocator := context.allocator) -> string {
 	#partial switch k {
 	case .Produce:                         return "Produce"
@@ -132,9 +134,7 @@ api_key_name :: proc(k: Api_Key, allocator := context.allocator) -> string {
 	case .Describe_User_Scram_Credentials: return "DescribeUserScramCredentials"
 	case .Alter_User_Scram_Credentials:    return "AlterUserScramCredentials"
 	}
-	_ = allocator
-	buf: [16]u8
-	return strconv.write_int(buf[:], i64(k), 10)
+	return fmt.aprintf("%d", i16(k), allocator = allocator)
 }
 
 // Wire_Error reports why an encode or decode operation failed.

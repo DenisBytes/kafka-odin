@@ -22,6 +22,14 @@ test_api_key_name :: proc(t: ^testing.T) {
 		got := api_key_name(c.key)
 		testing.expectf(t, got == c.expected, "api_key_name(%v): got %q, want %q", c.key, got, c.expected)
 	}
+
+	// Unknown keys must yield an allocated decimal string that survives the
+	// caller frame and is owned by the caller; the older implementation
+	// returned a sub-slice of a stack-local buffer.
+	unknown := Api_Key(9999)
+	name := api_key_name(unknown, context.temp_allocator)
+	testing.expectf(t, name == "9999", "unknown api_key_name: got %q, want %q", name, "9999")
+	free_all(context.temp_allocator)
 }
 
 @(test)
