@@ -15,6 +15,7 @@ package protocol
 
 import "core:fmt"
 import "core:strconv"
+import "core:strings"
 
 // Api_Key identifies a request/response pair in the Kafka protocol. Values are
 // stable and match the wire-level codes published at
@@ -273,6 +274,33 @@ read_bytes :: proc(r: ^Wire_Reader) -> (b: []u8, is_null: bool, err: Wire_Error)
 		return
 	}
 	b = read_n(r, int(n)) or_return
+	return
+}
+
+// read_string_clone reads a NULLABLE_STRING and returns a copy allocated by
+// allocator. Use this when the decoded value must outlive the reader's
+// backing buffer.
+read_string_clone :: proc(r: ^Wire_Reader, allocator := context.allocator) -> (s: string, is_null: bool, err: Wire_Error) {
+	borrowed: string
+	borrowed, is_null, err = read_string(r)
+	if err != .None || is_null {
+		return
+	}
+	s = strings.clone(borrowed, allocator)
+	return
+}
+
+// read_bytes_clone reads a NULLABLE_BYTES and returns a copy allocated by
+// allocator. Use this when the decoded value must outlive the reader's
+// backing buffer.
+read_bytes_clone :: proc(r: ^Wire_Reader, allocator := context.allocator) -> (b: []u8, is_null: bool, err: Wire_Error) {
+	borrowed: []u8
+	borrowed, is_null, err = read_bytes(r)
+	if err != .None || is_null {
+		return
+	}
+	b = make([]u8, len(borrowed), allocator)
+	copy(b, borrowed)
 	return
 }
 
