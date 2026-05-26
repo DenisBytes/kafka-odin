@@ -1,4 +1,4 @@
-PACKAGES = protocol protocol/apiversions protocol/metadata kafka
+PACKAGES = protocol protocol/apiversions protocol/metadata protocol/produce kafka
 
 check:
 	@for pkg in $(PACKAGES); do \
