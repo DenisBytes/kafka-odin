@@ -31,12 +31,18 @@ compression_name :: proc(c: Compression) -> string {
 // bits encode flags such as Transactional and Control.
 Attributes :: distinct i16
 
-// Attribute bit masks. Kafka encodes the compression type in the low three
-// bits of Attributes; the higher bits encode flags. Values match the
-// upstream Go constants exactly.
+// ATTRIBUTES_COMPRESSION_MASK isolates the three compression bits in a
+// batch's Attributes field.
 ATTRIBUTES_COMPRESSION_MASK :: Attributes(0b0000_0111)
-ATTRIBUTES_TRANSACTIONAL    :: Attributes(1 << 4)
-ATTRIBUTES_CONTROL          :: Attributes(1 << 5)
+
+// ATTRIBUTES_TRANSACTIONAL is the bit set on a batch published as part of
+// a transaction.
+ATTRIBUTES_TRANSACTIONAL :: Attributes(1 << 4)
+
+// ATTRIBUTES_CONTROL is the bit set on a transaction commit-or-abort
+// marker batch. Control batches should be filtered out of normal
+// consumer output.
+ATTRIBUTES_CONTROL :: Attributes(1 << 5)
 
 // attributes_compression returns the Compression codec encoded in a.
 attributes_compression :: proc(a: Attributes) -> Compression {

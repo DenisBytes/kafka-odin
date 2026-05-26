@@ -21,7 +21,8 @@ Max_Version :: i16(2)
 // the type exists only so callers can refer to it by name.
 Request :: struct {}
 
-// api_key returns the Kafka API key (ApiVersions) for use in request headers.
+// request_api_key returns the Kafka API key (ApiVersions) for use in
+// request headers.
 request_api_key :: proc(_: ^Request) -> proto.Api_Key {
 	return .Api_Versions
 }

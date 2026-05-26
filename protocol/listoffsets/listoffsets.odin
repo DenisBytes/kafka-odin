@@ -13,7 +13,12 @@ package listoffsets
 
 import proto ".."
 
+// Min_Version is the lowest ListOffsets protocol version this package
+// implements. v0 is deliberately skipped; see the package documentation.
 Min_Version :: i16(1)
+
+// Max_Version is the highest ListOffsets protocol version this package
+// implements.
 Max_Version :: i16(5)
 
 // Request is the ListOffsets request.

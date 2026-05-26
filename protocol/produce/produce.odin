@@ -12,7 +12,12 @@ package produce
 
 import proto ".."
 
+// Min_Version is the lowest Produce protocol version this package
+// implements.
 Min_Version :: i16(0)
+
+// Max_Version is the highest Produce protocol version this package
+// implements.
 Max_Version :: i16(8)
 
 // Request is the Produce request.

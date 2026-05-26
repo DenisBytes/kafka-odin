@@ -357,8 +357,9 @@ read_compact_array_len :: proc(r: ^Wire_Reader) -> (n: i32, is_null: bool, err: 
 }
 
 // Wire_Writer accumulates a Kafka wire-format message into a dynamic byte
-// buffer. The underlying buffer is owned by the writer; call wire_writer_destroy
-// to release it, or wire_writer_to_bytes to detach the buffer for the caller.
+// buffer. The underlying buffer is owned by the writer; call
+// wire_writer_destroy to release it. Use wire_writer_bytes to read the
+// buffered bytes back without transferring ownership.
 Wire_Writer :: struct {
 	buf: [dynamic]u8,
 }
