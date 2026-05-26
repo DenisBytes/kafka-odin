@@ -52,17 +52,15 @@ Request_Partition :: struct {
 
 // request_destroy releases every slice owned by req and the strings owned
 // by topics/partitions. Provided so callers that built a Request via the
-// decoder can free it symmetrically.
+// decoder can free it symmetrically. It is safe to call on a
+// partially-populated Request.
 request_destroy :: proc(req: ^Request, allocator := context.allocator) {
-	if !req.transactional_id_is_null {
-		delete(req.transactional_id, allocator)
-	}
+	if len(req.transactional_id) > 0 do delete(req.transactional_id, allocator)
+	req.transactional_id = ""
 	for &topic in req.topics {
-		delete(topic.topic, allocator)
+		if len(topic.topic) > 0 do delete(topic.topic, allocator)
 		for &p in topic.partitions {
-			if !p.record_set_is_null {
-				delete(p.record_set, allocator)
-			}
+			if p.record_set != nil do delete(p.record_set, allocator)
 		}
 		delete(topic.partitions, allocator)
 	}
@@ -96,8 +94,20 @@ encode_request :: proc(w: ^proto.Wire_Writer, req: ^Request, version: i16) -> pr
 
 // decode_request reads a Produce request body from r according to version.
 // The returned Request owns every string and slice it references; call
-// request_destroy to free them.
+// request_destroy to free them. On any non-.None error the partial
+// allocations are released and the returned Request is reset to its zero
+// value so the caller never inherits an undelivered request.
 decode_request :: proc(r: ^proto.Wire_Reader, version: i16, allocator := context.allocator) -> (req: Request, err: proto.Wire_Error) {
+	req, err = decode_request_internal(r, version, allocator)
+	if err != .None {
+		request_destroy(&req, allocator)
+		req = {}
+	}
+	return
+}
+
+@(private)
+decode_request_internal :: proc(r: ^proto.Wire_Reader, version: i16, allocator := context.allocator) -> (req: Request, err: proto.Wire_Error) {
 	if version >= 3 {
 		tid, tid_is_null := proto.read_string_clone(r, allocator) or_return
 		req.transactional_id = tid
@@ -109,23 +119,21 @@ decode_request :: proc(r: ^proto.Wire_Reader, version: i16, allocator := context
 	req.timeout = proto.read_i32(r) or_return
 	topics_n, _ := proto.read_array_len(r) or_return
 	if topics_n > 0 {
-		topics := make([]Request_Topic, int(topics_n), allocator)
+		req.topics = make([]Request_Topic, int(topics_n), allocator)
 		for i in 0 ..< int(topics_n) {
 			name, _ := proto.read_string_clone(r, allocator) or_return
-			topics[i].topic = name
+			req.topics[i].topic = name
 			parts_n, _ := proto.read_array_len(r) or_return
 			if parts_n > 0 {
-				parts := make([]Request_Partition, int(parts_n), allocator)
+				req.topics[i].partitions = make([]Request_Partition, int(parts_n), allocator)
 				for j in 0 ..< int(parts_n) {
-					parts[j].partition = proto.read_i32(r) or_return
+					req.topics[i].partitions[j].partition = proto.read_i32(r) or_return
 					rs, rs_is_null := proto.read_bytes_clone(r, allocator) or_return
-					parts[j].record_set = rs
-					parts[j].record_set_is_null = rs_is_null
+					req.topics[i].partitions[j].record_set = rs
+					req.topics[i].partitions[j].record_set_is_null = rs_is_null
 				}
-				topics[i].partitions = parts
 			}
 		}
-		req.topics = topics
 	}
 	return
 }
@@ -168,20 +176,17 @@ Response_Error :: struct {
 	batch_index_msg_is_null:     bool,
 }
 
-// response_destroy releases every string and slice the response owns.
+// response_destroy releases every string and slice the response owns. It
+// is safe to call on a partially-populated Response.
 response_destroy :: proc(resp: ^Response, allocator := context.allocator) {
 	for &topic in resp.topics {
-		delete(topic.topic, allocator)
+		if len(topic.topic) > 0 do delete(topic.topic, allocator)
 		for &p in topic.partitions {
 			for &re in p.record_errors {
-				if !re.batch_index_msg_is_null {
-					delete(re.batch_index_error_message, allocator)
-				}
+				if len(re.batch_index_error_message) > 0 do delete(re.batch_index_error_message, allocator)
 			}
 			delete(p.record_errors, allocator)
-			if !p.error_message_is_null {
-				delete(p.error_message, allocator)
-			}
+			if len(p.error_message) > 0 do delete(p.error_message, allocator)
 		}
 		delete(topic.partitions, allocator)
 	}
@@ -228,48 +233,59 @@ encode_response :: proc(w: ^proto.Wire_Writer, resp: ^Response, version: i16) ->
 
 // decode_response reads a Produce response body from r according to
 // version. The returned Response owns every string and slice it
-// references; call response_destroy to release them.
+// references; call response_destroy to release them. On any non-.None
+// error the partial allocations are released and the returned Response is
+// reset to its zero value so the caller never inherits an undelivered
+// response.
 decode_response :: proc(r: ^proto.Wire_Reader, version: i16, allocator := context.allocator) -> (resp: Response, err: proto.Wire_Error) {
+	resp, err = decode_response_internal(r, version, allocator)
+	if err != .None {
+		response_destroy(&resp, allocator)
+		resp = {}
+	}
+	return
+}
+
+@(private)
+decode_response_internal :: proc(r: ^proto.Wire_Reader, version: i16, allocator := context.allocator) -> (resp: Response, err: proto.Wire_Error) {
 	topics_n, _ := proto.read_array_len(r) or_return
 	if topics_n > 0 {
-		topics := make([]Response_Topic, int(topics_n), allocator)
+		resp.topics = make([]Response_Topic, int(topics_n), allocator)
 		for i in 0 ..< int(topics_n) {
 			name, _ := proto.read_string_clone(r, allocator) or_return
-			topics[i].topic = name
+			resp.topics[i].topic = name
 			parts_n, _ := proto.read_array_len(r) or_return
 			if parts_n > 0 {
-				parts := make([]Response_Partition, int(parts_n), allocator)
+				resp.topics[i].partitions = make([]Response_Partition, int(parts_n), allocator)
 				for j in 0 ..< int(parts_n) {
-					parts[j].partition = proto.read_i32(r) or_return
-					parts[j].error_code = proto.read_i16(r) or_return
-					parts[j].base_offset = proto.read_i64(r) or_return
+					p := &resp.topics[i].partitions[j]
+					p.partition = proto.read_i32(r) or_return
+					p.error_code = proto.read_i16(r) or_return
+					p.base_offset = proto.read_i64(r) or_return
 					if version >= 2 {
-						parts[j].log_append_time = proto.read_i64(r) or_return
+						p.log_append_time = proto.read_i64(r) or_return
 					}
 					if version >= 5 {
-						parts[j].log_start_offset = proto.read_i64(r) or_return
+						p.log_start_offset = proto.read_i64(r) or_return
 					}
 					if version >= 8 {
 						errs_n, _ := proto.read_array_len(r) or_return
 						if errs_n > 0 {
-							errs := make([]Response_Error, int(errs_n), allocator)
+							p.record_errors = make([]Response_Error, int(errs_n), allocator)
 							for k in 0 ..< int(errs_n) {
-								errs[k].batch_index = proto.read_i32(r) or_return
+								p.record_errors[k].batch_index = proto.read_i32(r) or_return
 								m, m_is_null := proto.read_string_clone(r, allocator) or_return
-								errs[k].batch_index_error_message = m
-								errs[k].batch_index_msg_is_null = m_is_null
+								p.record_errors[k].batch_index_error_message = m
+								p.record_errors[k].batch_index_msg_is_null = m_is_null
 							}
-							parts[j].record_errors = errs
 						}
 						em, em_is_null := proto.read_string_clone(r, allocator) or_return
-						parts[j].error_message = em
-						parts[j].error_message_is_null = em_is_null
+						p.error_message = em
+						p.error_message_is_null = em_is_null
 					}
 				}
-				topics[i].partitions = parts
 			}
 		}
-		resp.topics = topics
 	}
 	if version >= 1 {
 		resp.throttle_time_ms = proto.read_i32(r) or_return

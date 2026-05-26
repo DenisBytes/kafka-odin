@@ -176,6 +176,50 @@ test_metadata_response_v1 :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_metadata_response_truncated_does_not_leak :: proc(t: ^testing.T) {
+	// Encode a non-trivial v8 response, then feed a truncated copy to the
+	// decoder. The decoder must surface .Buffer_Too_Small and release every
+	// partial allocation; the test runner's memory tracker enforces the
+	// no-leak invariant.
+	original := Response {
+		throttle_time_ms = 0,
+		brokers = []Response_Broker {
+			{node_id = 0, host = "broker-0", port = 9092, rack = "rack-a"},
+			{node_id = 1, host = "broker-1", port = 9093, rack = "rack-b"},
+		},
+		cluster_id = "cluster",
+		topics = []Response_Topic {
+			{
+				name       = "topic-leaky",
+				partitions = []Response_Partition {
+					{partition_index = 0, leader_id = 1, leader_epoch = 7, replica_nodes = []i32{0, 1}, isr_nodes = []i32{0, 1}, offline_replicas = []i32{}},
+				},
+			},
+		},
+	}
+
+	w := proto.wire_writer_make()
+	defer proto.wire_writer_destroy(&w)
+	testing.expect(t, encode_response(&w, &original, V8) == .None, "encode")
+	full := proto.wire_writer_bytes(&w)
+
+	// Drop the last quarter of the buffer to force decode to abort
+	// somewhere inside the topic/partition nesting.
+	truncated := full[:len(full) - len(full) / 4]
+	r := proto.wire_reader_make(truncated)
+	decoded, derr := decode_response(&r, V8)
+	defer response_destroy(&decoded)
+
+	testing.expectf(t, derr != .None, "truncated decode should fail, got %v", derr)
+	testing.expectf(
+		t,
+		len(decoded.brokers) == 0 && len(decoded.topics) == 0 && decoded.cluster_id == "",
+		"truncated decode must return an empty response, got brokers=%d topics=%d cluster_id=%q",
+		len(decoded.brokers), len(decoded.topics), decoded.cluster_id,
+	)
+}
+
+@(test)
 test_metadata_response_v8 :: proc(t: ^testing.T) {
 	original := Response {
 		throttle_time_ms              = 123,

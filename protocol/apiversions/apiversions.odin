@@ -88,18 +88,29 @@ encode_response :: proc(w: ^proto.Wire_Writer, r: ^Response, version: i16) -> pr
 
 // decode_response reads an ApiVersions response body from r according to the
 // negotiated protocol version. The returned Response owns its api_keys slice;
-// call response_destroy to release it.
+// call response_destroy to release it. On any non-.None error the partial
+// allocations are released and the returned Response is reset to its zero
+// value so the caller never inherits an undelivered response.
 decode_response :: proc(r: ^proto.Wire_Reader, version: i16, allocator := context.allocator) -> (resp: Response, err: proto.Wire_Error) {
+	resp, err = decode_response_internal(r, version, allocator)
+	if err != .None {
+		response_destroy(&resp, allocator)
+		resp = {}
+	}
+	return
+}
+
+@(private)
+decode_response_internal :: proc(r: ^proto.Wire_Reader, version: i16, allocator := context.allocator) -> (resp: Response, err: proto.Wire_Error) {
 	resp.error_code = proto.read_i16(r) or_return
 	n, _ := proto.read_array_len(r) or_return
 	if n > 0 {
-		api_keys := make([]Api_Key_Response, int(n), allocator)
+		resp.api_keys = make([]Api_Key_Response, int(n), allocator)
 		for i in 0 ..< int(n) {
-			api_keys[i].api_key     = proto.read_i16(r) or_return
-			api_keys[i].min_version = proto.read_i16(r) or_return
-			api_keys[i].max_version = proto.read_i16(r) or_return
+			resp.api_keys[i].api_key     = proto.read_i16(r) or_return
+			resp.api_keys[i].min_version = proto.read_i16(r) or_return
+			resp.api_keys[i].max_version = proto.read_i16(r) or_return
 		}
-		resp.api_keys = api_keys
 	}
 	if version >= 1 {
 		resp.throttle_time_ms = proto.read_i32(r) or_return

@@ -34,9 +34,11 @@ Request :: struct {
 }
 
 // request_destroy releases the topic_names slice and the strings it owns.
+// It is safe to call on a partially-populated Request: empty strings and
+// nil slices are skipped.
 request_destroy :: proc(r: ^Request, allocator := context.allocator) {
 	for s in r.topic_names {
-		delete(s, allocator)
+		if len(s) > 0 do delete(s, allocator)
 	}
 	delete(r.topic_names, allocator)
 	r.topic_names = nil
@@ -69,17 +71,28 @@ encode_request :: proc(w: ^proto.Wire_Writer, r: ^Request, version: i16) -> prot
 
 // decode_request reads a Metadata request body from r. The returned Request
 // owns its topic_names slice and the strings it contains; call
-// request_destroy to release them.
+// request_destroy to release them. On any non-.None error the partial
+// allocations are released and the returned Request is reset to its zero
+// value so the caller never inherits an undelivered request.
 decode_request :: proc(r: ^proto.Wire_Reader, version: i16, allocator := context.allocator) -> (req: Request, err: proto.Wire_Error) {
+	req, err = decode_request_internal(r, version, allocator)
+	if err != .None {
+		request_destroy(&req, allocator)
+		req = {}
+	}
+	return
+}
+
+@(private)
+decode_request_internal :: proc(r: ^proto.Wire_Reader, version: i16, allocator := context.allocator) -> (req: Request, err: proto.Wire_Error) {
 	n, is_null := proto.read_array_len(r) or_return
 	req.topic_names_is_null = is_null
 	if !is_null && n > 0 {
-		names := make([]string, int(n), allocator)
+		req.topic_names = make([]string, int(n), allocator)
 		for i in 0 ..< int(n) {
 			s, _ := proto.read_string_clone(r, allocator) or_return
-			names[i] = s
+			req.topic_names[i] = s
 		}
-		req.topic_names = names
 	}
 	if version >= 4 {
 		req.allow_auto_topic_creation = proto.read_bool(r) or_return
@@ -137,24 +150,22 @@ Response_Partition :: struct {
 }
 
 // response_destroy releases every slice and string allocated by
-// decode_response (via the same allocator).
+// decode_response (via the same allocator). It is safe to call on a
+// partially-populated Response: empty strings and nil slices are skipped,
+// so an undelivered response from a mid-decode error is cleaned correctly.
 response_destroy :: proc(r: ^Response, allocator := context.allocator) {
 	for &b in r.brokers {
-		delete(b.host, allocator)
-		if !b.rack_is_null {
-			delete(b.rack, allocator)
-		}
+		if len(b.host) > 0 do delete(b.host, allocator)
+		if len(b.rack) > 0 do delete(b.rack, allocator)
 	}
 	delete(r.brokers, allocator)
 	r.brokers = nil
 
-	if !r.cluster_id_is_null {
-		delete(r.cluster_id, allocator)
-	}
+	if len(r.cluster_id) > 0 do delete(r.cluster_id, allocator)
 	r.cluster_id = ""
 
 	for &topic in r.topics {
-		delete(topic.name, allocator)
+		if len(topic.name) > 0 do delete(topic.name, allocator)
 		for &p in topic.partitions {
 			delete(p.replica_nodes, allocator)
 			delete(p.isr_nodes, allocator)
@@ -224,29 +235,41 @@ encode_response :: proc(w: ^proto.Wire_Writer, r: ^Response, version: i16) -> pr
 
 // decode_response reads a Metadata response body from r according to the
 // negotiated protocol version. The returned Response owns every string and
-// slice it references; call response_destroy to release them.
+// slice it references; call response_destroy to release them. On any
+// non-.None error the partial allocations are released and the response is
+// reset to its zero value so the caller never inherits an undelivered
+// response.
 decode_response :: proc(r: ^proto.Wire_Reader, version: i16, allocator := context.allocator) -> (resp: Response, err: proto.Wire_Error) {
+	resp, err = decode_response_internal(r, version, allocator)
+	if err != .None {
+		response_destroy(&resp, allocator)
+		resp = {}
+	}
+	return
+}
+
+@(private)
+decode_response_internal :: proc(r: ^proto.Wire_Reader, version: i16, allocator := context.allocator) -> (resp: Response, err: proto.Wire_Error) {
 	if version >= 3 {
 		resp.throttle_time_ms = proto.read_i32(r) or_return
 	}
 
 	brokers_n, _ := proto.read_array_len(r) or_return
 	if brokers_n > 0 {
-		brokers := make([]Response_Broker, int(brokers_n), allocator)
+		resp.brokers = make([]Response_Broker, int(brokers_n), allocator)
 		for i in 0 ..< int(brokers_n) {
-			brokers[i].node_id = proto.read_i32(r) or_return
+			resp.brokers[i].node_id = proto.read_i32(r) or_return
 			host, _ := proto.read_string_clone(r, allocator) or_return
-			brokers[i].host = host
-			brokers[i].port = proto.read_i32(r) or_return
+			resp.brokers[i].host = host
+			resp.brokers[i].port = proto.read_i32(r) or_return
 			if version >= 1 {
 				rack, rack_is_null := proto.read_string_clone(r, allocator) or_return
-				brokers[i].rack = rack
-				brokers[i].rack_is_null = rack_is_null
+				resp.brokers[i].rack = rack
+				resp.brokers[i].rack_is_null = rack_is_null
 			} else {
-				brokers[i].rack_is_null = true
+				resp.brokers[i].rack_is_null = true
 			}
 		}
-		resp.brokers = brokers
 	}
 
 	if version >= 2 {
@@ -263,37 +286,36 @@ decode_response :: proc(r: ^proto.Wire_Reader, version: i16, allocator := contex
 
 	topics_n, _ := proto.read_array_len(r) or_return
 	if topics_n > 0 {
-		topics := make([]Response_Topic, int(topics_n), allocator)
+		resp.topics = make([]Response_Topic, int(topics_n), allocator)
 		for i in 0 ..< int(topics_n) {
-			topics[i].error_code = proto.read_i16(r) or_return
+			resp.topics[i].error_code = proto.read_i16(r) or_return
 			name, _ := proto.read_string_clone(r, allocator) or_return
-			topics[i].name = name
+			resp.topics[i].name = name
 			if version >= 1 {
-				topics[i].is_internal = proto.read_bool(r) or_return
+				resp.topics[i].is_internal = proto.read_bool(r) or_return
 			}
 			partitions_n, _ := proto.read_array_len(r) or_return
 			if partitions_n > 0 {
-				partitions := make([]Response_Partition, int(partitions_n), allocator)
+				resp.topics[i].partitions = make([]Response_Partition, int(partitions_n), allocator)
 				for j in 0 ..< int(partitions_n) {
-					partitions[j].error_code = proto.read_i16(r) or_return
-					partitions[j].partition_index = proto.read_i32(r) or_return
-					partitions[j].leader_id = proto.read_i32(r) or_return
+					p := &resp.topics[i].partitions[j]
+					p.error_code = proto.read_i16(r) or_return
+					p.partition_index = proto.read_i32(r) or_return
+					p.leader_id = proto.read_i32(r) or_return
 					if version >= 7 {
-						partitions[j].leader_epoch = proto.read_i32(r) or_return
+						p.leader_epoch = proto.read_i32(r) or_return
 					}
-					partitions[j].replica_nodes = read_i32_array(r, allocator) or_return
-					partitions[j].isr_nodes = read_i32_array(r, allocator) or_return
+					read_i32_array(r, &p.replica_nodes, allocator) or_return
+					read_i32_array(r, &p.isr_nodes, allocator) or_return
 					if version >= 5 {
-						partitions[j].offline_replicas = read_i32_array(r, allocator) or_return
+						read_i32_array(r, &p.offline_replicas, allocator) or_return
 					}
 				}
-				topics[i].partitions = partitions
 			}
 			if version >= 8 {
-				topics[i].topic_authorized_operations = proto.read_i32(r) or_return
+				resp.topics[i].topic_authorized_operations = proto.read_i32(r) or_return
 			}
 		}
-		resp.topics = topics
 	}
 
 	if version >= 8 {
@@ -312,14 +334,14 @@ write_i32_array :: proc(w: ^proto.Wire_Writer, xs: []i32) -> proto.Wire_Error {
 }
 
 @(private)
-read_i32_array :: proc(r: ^proto.Wire_Reader, allocator := context.allocator) -> (xs: []i32, err: proto.Wire_Error) {
+read_i32_array :: proc(r: ^proto.Wire_Reader, out: ^[]i32, allocator := context.allocator) -> proto.Wire_Error {
 	n, _ := proto.read_array_len(r) or_return
 	if n <= 0 {
-		return
+		return .None
 	}
-	xs = make([]i32, int(n), allocator)
+	out^ = make([]i32, int(n), allocator)
 	for i in 0 ..< int(n) {
-		xs[i] = proto.read_i32(r) or_return
+		out^[i] = proto.read_i32(r) or_return
 	}
-	return
+	return .None
 }

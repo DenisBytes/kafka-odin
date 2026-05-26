@@ -35,14 +35,17 @@ Record_Batch :: struct {
 	records:                []Record,
 }
 
-// record_batch_destroy releases every string and slice owned by a Record_Batch
-// previously populated by decode_record_batch_v2.
+// record_batch_destroy releases every string and slice owned by a
+// Record_Batch previously populated by decode_record_batch_v2. It is safe
+// to call on a partially-populated batch: empty strings and nil slices
+// are skipped, so an undelivered batch from a mid-decode error is cleaned
+// correctly.
 record_batch_destroy :: proc(b: ^Record_Batch, allocator := context.allocator) {
 	for &rec in b.records {
 		delete(rec.key, allocator)
 		delete(rec.value, allocator)
 		for &h in rec.headers {
-			delete(h.key, allocator)
+			if len(h.key) > 0 do delete(h.key, allocator)
 			delete(h.value, allocator)
 		}
 		delete(rec.headers, allocator)
@@ -139,7 +142,20 @@ encode_record_batch_v2 :: proc(w: ^Wire_Writer, batch: ^Record_Batch) -> Wire_Er
 // owns its records slice and the strings and slices each record references;
 // call record_batch_destroy to release them. The CRC field is verified
 // before any records are returned; a mismatch is reported as .Crc_Mismatch.
+// On any non-.None error the partial allocations are released and the
+// returned batch is reset to its zero value so the caller never inherits
+// an undelivered batch.
 decode_record_batch_v2 :: proc(r: ^Wire_Reader, allocator := context.allocator) -> (batch: Record_Batch, err: Wire_Error) {
+	batch, err = decode_record_batch_v2_internal(r, allocator)
+	if err != .None {
+		record_batch_destroy(&batch, allocator)
+		batch = {}
+	}
+	return
+}
+
+@(private)
+decode_record_batch_v2_internal :: proc(r: ^Wire_Reader, allocator := context.allocator) -> (batch: Record_Batch, err: Wire_Error) {
 	start := r.offset
 
 	batch.base_offset = read_i64(r) or_return
@@ -177,50 +193,48 @@ decode_record_batch_v2 :: proc(r: ^Wire_Reader, allocator := context.allocator) 
 		return
 	}
 
-	records := make([]Record, int(num_records), allocator)
+	batch.records = make([]Record, int(num_records), allocator)
 	for i in 0 ..< int(num_records) {
 		_ = read_varint(r) or_return                  // record length (unused)
 		_ = read_i8(r) or_return                      // attributes (reserved)
 		timestamp_delta := read_varint(r) or_return
 		offset_delta := read_varint(r) or_return
 
-		records[i].offset = batch.base_offset + offset_delta
-		records[i].time   = kafka_to_time(batch.first_timestamp + timestamp_delta)
+		batch.records[i].offset = batch.base_offset + offset_delta
+		batch.records[i].time   = kafka_to_time(batch.first_timestamp + timestamp_delta)
 
 		key_len := read_varint(r) or_return
 		if key_len >= 0 {
 			borrowed := read_n(r, int(key_len)) or_return
-			records[i].key = make([]u8, len(borrowed), allocator)
-			copy(records[i].key, borrowed)
+			batch.records[i].key = make([]u8, len(borrowed), allocator)
+			copy(batch.records[i].key, borrowed)
 		}
 
 		value_len := read_varint(r) or_return
 		if value_len >= 0 {
 			borrowed := read_n(r, int(value_len)) or_return
-			records[i].value = make([]u8, len(borrowed), allocator)
-			copy(records[i].value, borrowed)
+			batch.records[i].value = make([]u8, len(borrowed), allocator)
+			copy(batch.records[i].value, borrowed)
 		}
 
 		num_headers := read_varint(r) or_return
 		if num_headers > 0 {
-			headers := make([]Header, int(num_headers), allocator)
+			batch.records[i].headers = make([]Header, int(num_headers), allocator)
 			for j in 0 ..< int(num_headers) {
 				hkey_len := read_varint(r) or_return
 				if hkey_len > 0 {
 					kb := read_n(r, int(hkey_len)) or_return
-					headers[j].key = strings.clone(string(kb), allocator)
+					batch.records[i].headers[j].key = strings.clone(string(kb), allocator)
 				}
 				hvalue_len := read_varint(r) or_return
 				if hvalue_len >= 0 {
 					vb := read_n(r, int(hvalue_len)) or_return
-					headers[j].value = make([]u8, len(vb), allocator)
-					copy(headers[j].value, vb)
+					batch.records[i].headers[j].value = make([]u8, len(vb), allocator)
+					copy(batch.records[i].headers[j].value, vb)
 				}
 			}
-			records[i].headers = headers
 		}
 	}
-	batch.records = records
 	return
 }
 
