@@ -1,0 +1,40 @@
+# Build artifacts
+*.bin
+*.exe
+*.o
+*.obj
+*.a
+*.so
+*.dylib
+*.dll
+/build/
+/bin/
+
+# Odin
+*.odin~
+.odincache/
+
+# Editors
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Local environment
+.env
+.env.local
+
+# Claude / AI tooling local files
+.claude/
+.anthropic/
+AGENTS.md
+CLAUDE.md
+GEMINI.md
+*.plan.md
+docs/superpowers/
+docs/ai/
+.aider*
