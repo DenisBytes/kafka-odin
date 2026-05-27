@@ -243,5 +243,9 @@ make check  # odin check -vet -strict-style -no-entry-point ./...
 make test   # odin test ./... with the memory tracker enabled
 ```
 
-Integration tests against the docker-compose broker are scaffolded but not yet enabled in CI; they land
-together with the multi-broker `Transport` work.
+CI runs two jobs on every push and pull request:
+
+- `unit`: `make test` without a broker — this is the suite above.
+- `integration`: a matrix over Kafka `2.7.0` / `2.8.1` / `3.7.0` that brings the broker up under
+  `docker compose`, waits for it via `scripts/wait-for-kafka.sh`, and runs the integration-marked
+  tests with `KAFKA_INTEGRATION=1`. Broker logs are captured on failure.

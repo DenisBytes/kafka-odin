@@ -81,13 +81,9 @@ All notable changes to this project will be documented in this file.
 
 ### Deferred
 
-- Refactoring `kafka.Conn` to accept an I/O vtable so `kafka/tls`'s
-  Tls_Stream replaces the raw `net.TCP_Socket` transparently. The FFI
-  bindings ship now; the integration follow-up is a localized refactor.
 - Batching, async mode, retries, and idempotent producer in `Writer`.
-- A background heartbeat thread for `Consumer` (the current API leaves
-  heartbeat cadence to the caller).
-- Sticky and cooperative-sticky group assigners.
+- Sticky and cooperative-sticky group assigners; the `Group_Balancer`
+  vtable shape that would let users plug in their own.
 - Compact / flexible request encodings used by the newest version of
   several APIs (joingroup v6+, createtopics v5+, etc.).
 - A native gzip encoder (Odin's stdlib provides decode only).

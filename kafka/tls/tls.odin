@@ -1,16 +1,19 @@
-// Package tls provides OpenSSL FFI declarations and a thin Tls_Stream
-// wrapper kafka.Conn can use in place of a raw net.TCP_Socket.
+// Package tls provides OpenSSL FFI declarations, a Tls_Stream wrapper
+// around an SSL-encrypted TCP socket, and tls_dial_conn — a constructor
+// that returns a fully-wired ^kafka.Conn whose I/O vtable funnels
+// every send / recv through SSL_read / SSL_write.
 //
-// Programs that need TLS link with -lssl -lcrypto at build time. The
-// main kafka package does not import this one, so the OpenSSL
-// dependency stays opt-in: a program that never uses TLS does not pay
-// the link cost.
+// Programs that need TLS link with -lssl at build time. The main
+// kafka package does not import this one, so the OpenSSL dependency
+// stays opt-in: a program that never uses TLS does not pay the link
+// cost.
 //
-// Phase 4 ships the symbol surface plus a tls_dial procedure that
-// performs the SSL_connect handshake; full integration with Conn (so
-// conn_round_trip transparently funnels through SSL_read / SSL_write)
-// is a follow-up commit that needs Conn's I/O path refactored to
-// accept a vtable.
+// Typical use:
+//
+//	conn, err := tls.tls_dial_conn("broker:9093")
+//	defer kafka.conn_close(conn)
+//	// every kafka.conn_round_trip / Writer / Reader call now travels
+//	// through SSL_read / SSL_write transparently.
 package tls
 
 import "core:net"
