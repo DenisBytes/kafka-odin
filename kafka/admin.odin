@@ -14,6 +14,7 @@ import "../protocol/describeacls"
 import "../protocol/deleteacls"
 import "../protocol/electleaders"
 import "../protocol/offsetdelete"
+import "../protocol/describecluster"
 
 // conn_create_topics issues a CreateTopics v2 request and returns the
 // per-topic outcome. Each Response_Topic carries either error_code == 0
@@ -472,4 +473,47 @@ conn_offset_delete :: proc(c: ^Conn, group_id: string, topics: []offsetdelete.Re
 		}
 	}
 	return nil
+}
+
+// conn_describe_cluster issues a DescribeCluster v1 request and
+// returns the broker list, controller id, and cluster id. Leaner
+// than conn_metadata when the caller does not need topic data; only
+// works against Kafka 2.8+ brokers (the API was introduced in
+// KIP-700).
+conn_describe_cluster :: proc(
+	c: ^Conn,
+	endpoint_type: i8 = describecluster.ENDPOINT_TYPE_BROKERS,
+	allocator := context.allocator,
+) -> (
+	resp: describecluster.Response,
+	err: Conn_Error,
+) {
+	req := describecluster.Request{endpoint_type = endpoint_type}
+	body_writer := proto.wire_writer_make(c.allocator)
+	defer proto.wire_writer_destroy(&body_writer)
+	if werr := describecluster.encode_request(&body_writer, &req, 1); werr != .None {
+		err = werr
+		return
+	}
+	body, nerr := conn_round_trip(c, proto.Api_Key.Describe_Cluster, 1, proto.wire_writer_bytes(&body_writer))
+	if nerr != .None {
+		err = nerr
+		return
+	}
+	defer delete(body, c.allocator)
+	r := proto.wire_reader_make(body)
+	werr: proto.Wire_Error
+	resp, werr = describecluster.decode_response(&r, 1, allocator)
+	if werr != .None {
+		err = werr
+		return
+	}
+	if resp.error_code != 0 {
+		code := resp.error_code
+		describecluster.response_destroy(&resp, allocator)
+		resp = {}
+		err = Error(code)
+		return
+	}
+	return
 }
