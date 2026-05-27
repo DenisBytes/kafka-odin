@@ -4,6 +4,55 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+### Kafka 4.3.0 support (in progress)
+
+- `Api_Key` enum extended with every key Kafka 3.x and 4.x added,
+  including `Consumer_Group_Heartbeat`, `Consumer_Group_Describe`,
+  `Describe_Cluster`, `Describe_Topic_Partitions`, `Vote`,
+  `Describe_Quorum`, and the Raft-voter pair. `api_key_name` covers
+  all new variants.
+- `Error` enum extended with Kafka 4.x codes 107-126
+  (`Ineligible_Replica` through `Telemetry_Too_Large`).
+- KIP-482 tagged-field helpers (`read_tagged_fields` /
+  `write_empty_tagged_fields`) and `read_uuid` / `write_uuid` in
+  `protocol/protocol.odin`. `api_flexible_from` /
+  `api_is_flexible` centralise the per-API flexible-encoding cutoff
+  table.
+- `Conn` request and response header paths automatically switch
+  between header v1 (legacy) and header v2 (tagged-fields trailer)
+  driven by `api_is_flexible`. ApiVersions is the spec-mandated
+  exception that keeps response header v0.
+- `protocol/apiversions` v3 (flexible-encoded, client-software identity
+  pair).
+- Metadata `Response_Topic.topic_id` (KIP-516 UUID) field populated
+  by Kafka 4.x v10+ responses.
+- `kafka/topic_id_cache.odin`: thread-safe `Topic_Id_Cache` populated
+  from Metadata responses; consulted by future Fetch v13+ to route
+  by topic UUID instead of by name.
+- `protocol/consumergroupheartbeat` and `protocol/consumergroupdescribe`
+  (KIP-848 next-generation consumer-group protocol, default on
+  Kafka 4.x). Flexible-only.
+- `kafka.Consumer_Group_Next` orchestrator drives the KIP-848 single
+  rolling RPC: one ConsumerGroupHeartbeat per tick replaces the
+  classic JoinGroup / SyncGroup / Heartbeat triplet. Coexists with
+  the existing classic `Consumer_Group`; callers pick whichever
+  matches their broker.
+- `protocol/describecluster` (API 60, KIP-700 / KIP-919) plus a
+  `conn_describe_cluster` helper. Leaner alternative to Metadata
+  when only the broker list + cluster id are needed.
+- CI integration matrix now runs against Kafka 4.3.0 alongside 2.7.0
+  / 2.8.1 / 3.7.0.
+
+#### Deferred from the Kafka 4.3.0 line
+
+- Flexible-encoding (KIP-482) bumps on the remaining ~30 protocol
+  packages. Kafka 4.3 still accepts every pre-flexible version we
+  already support, so produce / consume / classic-group flows work
+  unchanged; the flexible bumps unlock newer wire versions but
+  aren't required for compatibility.
+- `DescribeTopicPartitions` (API 75), `DescribeProducers` (API 61),
+  `DescribeTransactions` (API 65), `ListTransactions` (API 66).
+
 ### Added
 
 - Wire-protocol primitives in `protocol/`: `Wire_Reader`, `Wire_Writer`,
