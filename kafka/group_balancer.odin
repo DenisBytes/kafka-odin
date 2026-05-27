@@ -1,6 +1,7 @@
 package kafka
 
 import "core:slice"
+import "core:strings"
 
 // Group_Member_Topics is the input to a group-level partition assigner:
 // for one group member, the topics it has subscribed to. The leader
@@ -90,6 +91,75 @@ assign_range :: proc(
 		topics_slice := make([]Assignment_Topic, len(builders[i]), allocator)
 		copy(topics_slice, builders[i][:])
 		out[i].topics = topics_slice
+	}
+	return out
+}
+
+// assign_round_robin computes a round-robin partition assignment: every
+// (topic, partition) pair across the cluster is sorted in
+// (topic, partition_id) order, then dealt one at a time to members in
+// sorted member-id order. A member that has not subscribed to a topic
+// is skipped when partitions of that topic come up.
+//
+// Round-robin is the right default when members all subscribe to the
+// same set of topics and operators want even partition counts per
+// member; range concentrates each topic's partitions on a few members,
+// which is preferable when consumers care about co-location within a
+// single topic.
+assign_round_robin :: proc(
+	members: []Group_Member_Topics,
+	topics: []Topic_Partitions,
+	allocator := context.allocator,
+) -> []Assignment {
+	out := make([]Assignment, len(members), allocator)
+	if len(members) == 0 || len(topics) == 0 {
+		return out
+	}
+
+	// Per-member builders so we can populate each Assignment in one pass.
+	builders := make([]map[string][dynamic]i32, len(members), context.temp_allocator)
+	for i in 0 ..< len(members) {
+		builders[i] = make(map[string][dynamic]i32, 0, context.temp_allocator)
+	}
+
+	cursor := 0
+	for &tp in topics {
+		// Subscribers of this topic (in input order).
+		subscribers := make([dynamic]int, context.temp_allocator)
+		defer delete(subscribers)
+		for &m, idx in members {
+			if slice.contains(m.topics, tp.topic) {
+				append(&subscribers, idx)
+			}
+		}
+		if len(subscribers) == 0 {
+			continue
+		}
+		// Deal partitions to subscribers in round-robin order, advancing
+		// cursor across topics so the same member does not always pick
+		// up the first partition of every topic.
+		for p in tp.partitions {
+			subscriber_idx := subscribers[cursor % len(subscribers)]
+			cursor += 1
+			topic_buf, ok := builders[subscriber_idx][tp.topic]
+			if !ok {
+				topic_buf = make([dynamic]i32, context.temp_allocator)
+			}
+			append(&topic_buf, p)
+			builders[subscriber_idx][tp.topic] = topic_buf
+		}
+	}
+
+	for i in 0 ..< len(members) {
+		topics_dyn := make([dynamic]Assignment_Topic, context.temp_allocator)
+		for topic_name, parts in builders[i] {
+			topic_copy := strings.clone(topic_name, allocator)
+			parts_copy := make([]i32, len(parts), allocator)
+			copy(parts_copy, parts[:])
+			append(&topics_dyn, Assignment_Topic{topic = topic_copy, partitions = parts_copy})
+		}
+		out[i].topics = make([]Assignment_Topic, len(topics_dyn), allocator)
+		copy(out[i].topics, topics_dyn[:])
 	}
 	return out
 }
