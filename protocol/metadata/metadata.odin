@@ -130,9 +130,14 @@ Response_Broker :: struct {
 }
 
 // Response_Topic describes a single topic in the Metadata response.
+// topic_id is the 16-byte UUID Kafka 4.x assigns to every topic
+// (KIP-516); it is read from the wire on v10+ and zero-valued
+// otherwise. Callers building a topic-id-aware client (Reader using
+// Fetch v13+) consult kafka.Topic_Id_Cache to look it up by name.
 Response_Topic :: struct {
 	error_code:                  i16,
 	name:                        string,
+	topic_id:                    [16]u8,
 	is_internal:                 bool,
 	partitions:                  []Response_Partition,
 	topic_authorized_operations: i32,
