@@ -82,7 +82,7 @@ test_conn_api_versions_broker_error :: proc(t: ^testing.T) {
 	switch e in err {
 	case Error:
 		testing.expectf(t, e == .Unsupported_Version, "got Error.%v", e)
-	case Net_Error, proto.Wire_Error:
+	case Net_Error, proto.Wire_Error, Reader_Error:
 		testing.expectf(t, false, "expected Error, got %v", err)
 	}
 }

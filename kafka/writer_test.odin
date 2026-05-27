@@ -88,7 +88,7 @@ test_writer_surfaces_broker_error :: proc(t: ^testing.T) {
 	switch e in err {
 	case Error:
 		testing.expectf(t, e == .Not_Leader_For_Partition, "got Error.%v", e)
-	case Net_Error, proto.Wire_Error:
+	case Net_Error, proto.Wire_Error, Reader_Error:
 		testing.expectf(t, false, "expected Error, got %v", err)
 	}
 }

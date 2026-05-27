@@ -6,7 +6,9 @@ import "../protocol/apiversions"
 // Conn_Error is the union of failure modes a high-level Conn helper may
 // report. A net error indicates a transport-level problem (timeout, closed
 // socket, etc.); a wire error indicates the response payload was malformed;
-// a kafka.Error carries an error code returned by the broker itself.
+// a kafka.Error carries an error code returned by the broker itself; a
+// Reader_Error covers consume-side signals such as "no messages available"
+// that are not failures but still terminate a call.
 //
 // Callers dispatch on the variant to decide whether to reconnect, retry,
 // or surface to the user.
@@ -14,6 +16,16 @@ Conn_Error :: union {
 	Net_Error,
 	proto.Wire_Error,
 	Error,
+	Reader_Error,
+}
+
+// Reader_Error enumerates signals that flow out of consume-side helpers
+// such as reader_read_message. None of these are transport failures;
+// they describe the steady-state outcome of a fetch attempt.
+Reader_Error :: enum {
+	None,
+	No_Messages,
+	Offset_Out_Of_Range,
 }
 
 // Api_Version_Range captures the (min, max) request versions a broker
