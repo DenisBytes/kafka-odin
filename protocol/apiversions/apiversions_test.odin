@@ -6,6 +6,7 @@ import proto ".."
 V0 :: i16(0)
 V1 :: i16(1)
 V2 :: i16(2)
+V3 :: i16(3)
 
 @(test)
 test_apiversions_request :: proc(t: ^testing.T) {
@@ -36,6 +37,42 @@ test_apiversions_request :: proc(t: ^testing.T) {
 			version,
 		)
 	}
+}
+
+@(test)
+test_apiversions_request_v3_flexible :: proc(t: ^testing.T) {
+	// v3 carries the client-software identity pair as compact strings
+	// plus the empty tagged-fields trailer.
+	w := proto.wire_writer_make()
+	defer proto.wire_writer_destroy(&w)
+
+	req := Request {
+		client_software_name    = "kafka-odin",
+		client_software_version = "0.1.0",
+	}
+	err := encode_request(&w, &req, V3)
+	testing.expectf(t, err == .None, "encode_request v3 returned %v", err)
+
+	r := proto.wire_reader_make(proto.wire_writer_bytes(&w))
+	decoded, derr := decode_request(&r, V3)
+	defer request_destroy(&decoded)
+	testing.expectf(t, derr == .None, "decode_request v3 returned %v", derr)
+	testing.expect(t, proto.wire_reader_done(&r), "decode_request v3 should consume all input")
+	testing.expectf(t, decoded.client_software_name == "kafka-odin", "got %q", decoded.client_software_name)
+	testing.expectf(t, decoded.client_software_version == "0.1.0", "got %q", decoded.client_software_version)
+}
+
+@(test)
+test_apiversions_response_v3_roundtrip :: proc(t: ^testing.T) {
+	original := Response {
+		error_code       = 0,
+		throttle_time_ms = 99,
+		api_keys = []Api_Key_Response {
+			{api_key = 0, min_version = 0, max_version = 9},
+			{api_key = 18, min_version = 0, max_version = 3},
+		},
+	}
+	round_trip_response(t, V3, &original)
 }
 
 @(test)

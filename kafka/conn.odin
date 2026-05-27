@@ -219,7 +219,14 @@ conn_round_trip :: proc(
 		conn_close_socket(c)
 		return
 	}
-	response, err = conn_read_response(c, id)
+	// Flexible-encoded APIs use response header v1, which inserts a
+	// tagged-fields trailer between the correlation id and the body.
+	// ApiVersions is the special case: per the Kafka spec, even on
+	// flexible request versions the response header stays v0 (no
+	// trailer) so a client that picked an unsupported request version
+	// can still read the header to learn the error.
+	header_has_tagged_fields := proto.api_is_flexible(key, version) && key != .Api_Versions
+	response, err = conn_read_response(c, id, header_has_tagged_fields)
 	if err != .None {
 		conn_close_socket(c)
 	}
@@ -227,15 +234,25 @@ conn_round_trip :: proc(
 }
 
 // conn_write_request frames body as a Kafka request and sends it on c.
-// The Kafka request header is:
+// The Kafka request header is either v1 (pre-KIP-482 APIs):
 //
 //	int16  api_key
 //	int16  api_version
 //	int32  correlation_id
-//	string client_id
+//	string client_id          (regular i16-length nullable string)
 //
-// preceded by an int32 length covering the header plus body. wlock must be
-// held by the caller.
+// or v2 (flexible APIs):
+//
+//	int16  api_key
+//	int16  api_version
+//	int32  correlation_id
+//	string client_id          (still i16-length, NOT compact, per spec)
+//	tagged_fields trailer
+//
+// preceded by an int32 length covering the header plus body. The choice
+// between v1 and v2 is per-API and looked up via proto.api_is_flexible
+// so a future API does not need to update conn_write_request directly.
+// c.mu must be held by the caller.
 @(private)
 conn_write_request :: proc(
 	c: ^Conn,
@@ -253,6 +270,9 @@ conn_write_request :: proc(
 	proto.write_i32(&w, correlation_id)
 	if perr := proto.write_string(&w, c.client_id); perr != .None {
 		return .Send_Failed
+	}
+	if proto.api_is_flexible(key, version) {
+		proto.write_empty_tagged_fields(&w)
 	}
 	append(&w.buf, ..body)
 
@@ -282,17 +302,25 @@ conn_send_all :: proc(c: ^Conn, buf: []u8) -> Net_Error {
 }
 
 // conn_read_response reads a single Kafka response from the socket and
-// returns its payload. The response wire format is:
+// returns its body. The response wire format is one of:
 //
+// Header v0 (pre-KIP-482):
 //	int32 size           -- size of the remainder
 //	int32 correlation_id -- echoed from the request
-//	bytes payload        -- API-specific body
+//	bytes body           -- API-specific
 //
-// c.mu must be held by the caller. The returned slice is owned by the
-// caller and allocated using c.allocator; an empty payload returns a
-// zero-length non-nil slice.
+// Header v1 (flexible APIs except ApiVersions):
+//	int32 size
+//	int32 correlation_id
+//	tagged_fields trailer (silently discarded)
+//	bytes body
+//
+// header_has_tagged_fields tells the reader whether to consume the
+// trailer between correlation_id and body. c.mu must be held by the
+// caller; the returned slice is owned by the caller and allocated
+// using c.allocator. An empty body returns a zero-length non-nil slice.
 @(private)
-conn_read_response :: proc(c: ^Conn, expected_correlation: i32) -> (payload: []u8, err: Net_Error) {
+conn_read_response :: proc(c: ^Conn, expected_correlation: i32, header_has_tagged_fields: bool) -> (payload: []u8, err: Net_Error) {
 	hdr: [8]u8
 	if err = conn_recv_all(c, hdr[:]); err != .None {
 		return
@@ -311,16 +339,35 @@ conn_read_response :: proc(c: ^Conn, expected_correlation: i32) -> (payload: []u
 		return
 	}
 
-	body_len := int(size) - 4
+	remainder := make([]u8, int(size) - 4, c.allocator)
+	if len(remainder) == 0 {
+		payload = remainder
+		return
+	}
+	if err = conn_recv_all(c, remainder); err != .None {
+		delete(remainder, c.allocator)
+		return
+	}
+
+	if !header_has_tagged_fields {
+		payload = remainder
+		return
+	}
+
+	// Header v1: a tagged-fields trailer sits between the correlation
+	// id and the body. Decode it from the start of remainder, then
+	// hand the caller a slice into the bytes that follow.
+	tail_reader := proto.wire_reader_make(remainder)
+	if terr := proto.read_tagged_fields(&tail_reader); terr != .None {
+		delete(remainder, c.allocator)
+		err = .Invalid_Response
+		return
+	}
+	consumed := tail_reader.offset
+	body_len := len(remainder) - consumed
 	payload = make([]u8, body_len, c.allocator)
-	if body_len == 0 {
-		return
-	}
-	if err = conn_recv_all(c, payload); err != .None {
-		delete(payload, c.allocator)
-		payload = nil
-		return
-	}
+	copy(payload, remainder[consumed:])
+	delete(remainder, c.allocator)
 	return
 }
 
