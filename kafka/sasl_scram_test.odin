@@ -3,6 +3,8 @@ package kafka
 import "core:strings"
 import "core:testing"
 
+import proto "../protocol"
+
 @(test)
 test_scram_start_emits_well_formed_first_message :: proc(t: ^testing.T) {
 	s := sasl_scram_sha256("user", "pencil")
@@ -64,4 +66,30 @@ test_scram_full_exchange_against_rfc_7677 :: proc(t: ^testing.T) {
 	_, done2, err2 := m.next(m.state, server_final)
 	testing.expect(t, err2 == nil, "verify err")
 	testing.expect(t, done2, "must be done after server-final")
+}
+
+@(test)
+test_scram_rejects_forged_server_signature :: proc(t: ^testing.T) {
+	// Run the same RFC 7677 exchange but flip a byte of server_final so
+	// the verification must reject the (now-mismatched) signature.
+	s := sasl_scram_sha256("user", "pencil")
+	s.client_nonce = strings.clone("rOprNGfwEbeRWgbNEkqO")
+	s.first_bare   = strings.clone("n=user,r=rOprNGfwEbeRWgbNEkqO")
+	defer sasl_scram_destroy(&s)
+
+	m := sasl_scram_to_mechanism(&s)
+	server_first := transmute([]u8)string("r=rOprNGfwEbeRWgbNEkqO%hvYDpWUa2RaTCAfuxFIlj)hNlF$k0,s=W22ZaJ0SNY7soEsUEjb6gQ==,i=4096")
+	final, _, err := m.next(m.state, server_first)
+	delete(final)
+	testing.expect(t, err == nil, "build_final")
+
+	// Forge the server-final-message by changing the last base64 char.
+	bad := []u8{'v','=','6','r','r','i','T','R','B','i','2','3','W','p','R','R','/','w','t','u','p','+','m','M','h','U','Z','U','n','/','d','B','5','n','L','T','J','R','s','j','l','9','5','G','5','='}
+	_, _, verr := m.next(m.state, bad)
+	switch e in verr {
+	case Net_Error:
+		testing.expectf(t, e == .Invalid_Response, "got Net_Error.%v, want Invalid_Response", e)
+	case Error, proto.Wire_Error, Reader_Error:
+		testing.expectf(t, false, "expected Net_Error.Invalid_Response, got %v", verr)
+	}
 }

@@ -24,12 +24,13 @@ Scram_Hash :: enum {
 // PLAINTEXT-only listeners. Use sasl_scram_sha256 or sasl_scram_sha512
 // to construct one; do not populate the internal fields manually.
 Sasl_Scram :: struct {
-	hash_kind:    Scram_Hash,
-	username:     string,
-	password:     string,
-	client_nonce: string, // base64-encoded random, set by start
-	first_bare:   string, // "n=user,r=clientNonce", set by start
-	server_first: string, // entire server-first-message captured for AuthMessage
+	hash_kind:               Scram_Hash,
+	username:                string,
+	password:                string,
+	client_nonce:            string, // base64-encoded random, set by start
+	first_bare:              string, // "n=user,r=clientNonce", set by start
+	server_first:            string, // entire server-first-message captured for AuthMessage
+	server_signature_b64:    string, // base64(HMAC(server_key, auth_message)); set by build_final, checked by verify
 }
 
 // sasl_scram_sha256 constructs a SCRAM-SHA-256 mechanism with the
@@ -50,12 +51,14 @@ sasl_scram_sha512 :: proc(username, password: string) -> Sasl_Scram {
 // never started. Username and password are caller-owned and not
 // freed here.
 sasl_scram_destroy :: proc(s: ^Sasl_Scram, allocator := context.allocator) {
-	if len(s.client_nonce) > 0 do delete(s.client_nonce, allocator)
-	if len(s.first_bare)   > 0 do delete(s.first_bare, allocator)
-	if len(s.server_first) > 0 do delete(s.server_first, allocator)
+	if len(s.client_nonce)         > 0 do delete(s.client_nonce, allocator)
+	if len(s.first_bare)           > 0 do delete(s.first_bare, allocator)
+	if len(s.server_first)         > 0 do delete(s.server_first, allocator)
+	if len(s.server_signature_b64) > 0 do delete(s.server_signature_b64, allocator)
 	s.client_nonce = ""
 	s.first_bare = ""
 	s.server_first = ""
+	s.server_signature_b64 = ""
 }
 
 // sasl_scram_to_mechanism wraps a Sasl_Scram into the generic Mechanism
@@ -179,6 +182,20 @@ sasl_scram_build_final :: proc(s: ^Sasl_Scram, server_first: []u8, allocator := 
 	proof_b64, _ := base64.encode(client_proof, allocator = allocator)
 	defer delete(proof_b64, allocator)
 
+	// Derive the server signature now (while we still have the salted
+	// password) and stash its base64 form on s for verify_server to
+	// compare against the broker's reply. ServerKey = HMAC(salted, "Server Key");
+	// ServerSignature = HMAC(ServerKey, AuthMessage).
+	server_key := make([]u8, digest_size, allocator)
+	defer delete(server_key, allocator)
+	hmac.sum(hash_alg, server_key, transmute([]u8)string("Server Key"), salted_password)
+
+	server_signature := make([]u8, digest_size, allocator)
+	defer delete(server_signature, allocator)
+	hmac.sum(hash_alg, server_signature, transmute([]u8)auth_message, server_key)
+
+	s.server_signature_b64, _ = base64.encode(server_signature, allocator = allocator)
+
 	full := strings.concatenate({final_no_proof, ",p=", proof_b64}, allocator)
 	payload = transmute([]u8)full
 	return
@@ -186,12 +203,31 @@ sasl_scram_build_final :: proc(s: ^Sasl_Scram, server_first: []u8, allocator := 
 
 @(private)
 sasl_scram_verify_server :: proc(s: ^Sasl_Scram, server_final: []u8) -> Conn_Error {
-	// server-final-message = "v=<base64-signature>" or "e=<error>".
-	// We do not bother re-verifying the signature in this MVP; the
-	// broker has already authenticated us by returning success. A
-	// future commit can derive ServerKey + ServerSignature and compare.
-	if len(server_final) < 2 || server_final[0] != 'v' {
-		// "e=..." -> authentication error
+	// server-final-message is either "v=<base64-server-signature>" on
+	// success or "e=<error>" on failure. We re-derive the expected
+	// ServerSignature in sasl_scram_build_final (while the salted
+	// password is still in scope) and compare here so a MITM cannot
+	// just echo back a forged "v=" frame and have the client accept it.
+	if len(server_final) < 2 {
+		return Net_Error.Invalid_Response
+	}
+	if server_final[0] != 'v' || server_final[1] != '=' {
+		// "e=..." -> broker rejected our proof
+		return Net_Error.Invalid_Response
+	}
+	got := string(server_final[2:])
+	want := s.server_signature_b64
+	if len(got) != len(want) {
+		return Net_Error.Invalid_Response
+	}
+	// Constant-time compare to avoid leaking the signature byte-by-byte
+	// to a network-observable side channel. The signatures are short
+	// enough that the loop overhead is negligible.
+	diff: u8 = 0
+	for i in 0 ..< len(got) {
+		diff |= got[i] ~ want[i]
+	}
+	if diff != 0 {
 		return Net_Error.Invalid_Response
 	}
 	return nil
