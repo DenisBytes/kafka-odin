@@ -1,4 +1,4 @@
-PACKAGES = protocol protocol/apiversions protocol/metadata protocol/produce protocol/fetch protocol/listoffsets protocol/findcoordinator protocol/heartbeat protocol/leavegroup protocol/syncgroup protocol/joingroup protocol/offsetcommit protocol/offsetfetch protocol/createtopics protocol/deletetopics protocol/listgroups protocol/describegroups protocol/initproducerid protocol/endtxn protocol/addpartitionstotxn protocol/addoffsetstotxn protocol/txnoffsetcommit protocol/saslhandshake protocol/saslauthenticate kafka
+PACKAGES = protocol protocol/apiversions protocol/metadata protocol/produce protocol/fetch protocol/listoffsets protocol/findcoordinator protocol/heartbeat protocol/leavegroup protocol/syncgroup protocol/joingroup protocol/offsetcommit protocol/offsetfetch protocol/createtopics protocol/deletetopics protocol/listgroups protocol/describegroups protocol/initproducerid protocol/endtxn protocol/addpartitionstotxn protocol/addoffsetstotxn protocol/txnoffsetcommit protocol/saslhandshake protocol/saslauthenticate protocol/describeconfigs kafka
 
 check:
 	@for pkg in $(PACKAGES); do \
