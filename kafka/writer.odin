@@ -55,9 +55,13 @@ Writer :: struct {
 
 // writer_make constructs a Writer that publishes to topic via conn. The
 // caller retains ownership of conn; the Writer does not close it on
-// writer_destroy. partition_count is the number of partitions the topic
-// has on the broker; in this commit it must be supplied up-front, since
-// the Writer does not yet auto-discover topic metadata.
+// writer_destroy.
+//
+// partition_count tells the Writer how many partitions the topic has.
+// Pass a positive value to skip discovery; pass 0 (or any non-positive)
+// to ask the Writer to look up the count itself via a Metadata request
+// on its first writer_write_messages call. Auto-discovery caches the
+// result for the lifetime of the Writer.
 writer_make :: proc(
 	conn: ^Conn,
 	topic: string,
@@ -73,6 +77,15 @@ writer_make :: proc(
 	w.timeout_ms = DEFAULT_PRODUCE_TIMEOUT_MS
 	w.allocator = allocator
 	return w
+}
+
+// writer_make_auto constructs a Writer that discovers the topic's
+// partition count automatically on the first writer_write_messages call.
+// Equivalent to writer_make(conn, topic, 0, allocator) but reads
+// more clearly at call sites where the caller does not happen to know
+// the partition layout in advance.
+writer_make_auto :: proc(conn: ^Conn, topic: string, allocator := context.allocator) -> ^Writer {
+	return writer_make(conn, topic, 0, allocator)
 }
 
 // writer_destroy releases the Writer struct itself. The underlying Conn
@@ -93,6 +106,32 @@ writer_set_balancer :: proc(w: ^Writer, b: Balancer) {
 	w.balancer = b
 }
 
+// writer_discover_partitions issues a Metadata request through w.conn to
+// learn how many partitions the topic has and caches the result on w.
+// Called lazily from writer_write_messages when partition_count was not
+// set explicitly at writer_make time. Returns Error.Unknown_Topic_Or_Partition
+// if the broker does not know the topic.
+@(private)
+writer_discover_partitions :: proc(w: ^Writer) -> Conn_Error {
+	topics := []string{w.topic}
+	resp, err := conn_metadata(w.conn, topics, context.temp_allocator)
+	defer metadata_response_destroy(&resp, context.temp_allocator)
+	if err != nil {
+		return err
+	}
+	for &t in resp.topics {
+		if t.name != w.topic {
+			continue
+		}
+		if t.error_code != 0 {
+			return Error(t.error_code)
+		}
+		w.partition_count = i32(len(t.partitions))
+		return nil
+	}
+	return Error.Unknown_Topic_Or_Partition
+}
+
 // writer_write_messages publishes msgs to the topic the Writer is bound
 // to. Messages are grouped by partition (chosen via the Writer's
 // balancer), each group is wrapped in a v2 RecordBatch, and the whole set
@@ -108,7 +147,9 @@ writer_write_messages :: proc(w: ^Writer, msgs: []Message) -> Conn_Error {
 		return nil
 	}
 	if w.partition_count <= 0 {
-		return Error.Unknown_Topic_Or_Partition
+		if err := writer_discover_partitions(w); err != nil {
+			return err
+		}
 	}
 
 	partitions := make([]i32, w.partition_count, context.temp_allocator)

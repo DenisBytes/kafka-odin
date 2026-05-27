@@ -5,6 +5,7 @@ import "core:testing"
 import "core:thread"
 
 import proto "../protocol"
+import "../protocol/metadata"
 import "../protocol/produce"
 
 @(test)
@@ -88,6 +89,86 @@ test_writer_surfaces_broker_error :: proc(t: ^testing.T) {
 	switch e in err {
 	case Error:
 		testing.expectf(t, e == .Not_Leader_For_Partition, "got Error.%v", e)
+	case Net_Error, proto.Wire_Error, Reader_Error:
+		testing.expectf(t, false, "expected Error, got %v", err)
+	}
+}
+
+@(test)
+test_writer_discovers_partition_count :: proc(t: ^testing.T) {
+	// Synthesize a Metadata v1 response that advertises three partitions
+	// of "events". writer_make_auto should pick that up on first use.
+	body_writer := proto.wire_writer_make()
+	defer proto.wire_writer_destroy(&body_writer)
+	expected := metadata.Response {
+		brokers = []metadata.Response_Broker{{node_id = 1, host = "localhost", port = 9092}},
+		controller_id = 1,
+		topics = []metadata.Response_Topic {
+			{
+				name = "events",
+				partitions = []metadata.Response_Partition {
+					{partition_index = 0, leader_id = 1},
+					{partition_index = 1, leader_id = 1},
+					{partition_index = 2, leader_id = 1},
+				},
+			},
+		},
+	}
+	_ = metadata.encode_response(&body_writer, &expected, 1)
+	body := make([]u8, len(proto.wire_writer_bytes(&body_writer)))
+	defer delete(body)
+	copy(body, proto.wire_writer_bytes(&body_writer))
+
+	l := loopback_listener_make(body)
+	testing.expect(t, l != nil, "loopback_listener_make")
+	defer loopback_listener_destroy(l)
+	loopback_listener_serve(l)
+
+	c, derr := dial(net.endpoint_to_string(l.endpoint, context.temp_allocator))
+	testing.expectf(t, derr == .None, "dial: %v", derr)
+	defer conn_close(c)
+
+	w := writer_make_auto(c, "events")
+	defer writer_destroy(w)
+	testing.expectf(t, w.partition_count == 0, "initial partition_count: got %d, want 0", w.partition_count)
+
+	err := writer_discover_partitions(w)
+	testing.expectf(t, err == nil, "writer_discover_partitions: %v", err)
+	testing.expectf(t, w.partition_count == 3, "discovered partition_count: got %d, want 3", w.partition_count)
+}
+
+@(test)
+test_writer_discover_unknown_topic :: proc(t: ^testing.T) {
+	// Synthesize a Metadata v1 response that reports the topic with an
+	// Unknown_Topic_Or_Partition error code.
+	body_writer := proto.wire_writer_make()
+	defer proto.wire_writer_destroy(&body_writer)
+	expected := metadata.Response {
+		topics = []metadata.Response_Topic {
+			{name = "ghost", error_code = i16(Error.Unknown_Topic_Or_Partition)},
+		},
+	}
+	_ = metadata.encode_response(&body_writer, &expected, 1)
+	body := make([]u8, len(proto.wire_writer_bytes(&body_writer)))
+	defer delete(body)
+	copy(body, proto.wire_writer_bytes(&body_writer))
+
+	l := loopback_listener_make(body)
+	testing.expect(t, l != nil, "loopback_listener_make")
+	defer loopback_listener_destroy(l)
+	loopback_listener_serve(l)
+
+	c, derr := dial(net.endpoint_to_string(l.endpoint, context.temp_allocator))
+	testing.expectf(t, derr == .None, "dial: %v", derr)
+	defer conn_close(c)
+
+	w := writer_make_auto(c, "ghost")
+	defer writer_destroy(w)
+
+	err := writer_discover_partitions(w)
+	switch e in err {
+	case Error:
+		testing.expectf(t, e == .Unknown_Topic_Or_Partition, "got Error.%v", e)
 	case Net_Error, proto.Wire_Error, Reader_Error:
 		testing.expectf(t, false, "expected Error, got %v", err)
 	}
