@@ -72,6 +72,32 @@ Api_Key :: enum i16 {
 	Alter_Client_Quotas             = 49,
 	Describe_User_Scram_Credentials = 50,
 	Alter_User_Scram_Credentials    = 51,
+	Vote                            = 52,
+	Begin_Quorum_Epoch              = 53,
+	End_Quorum_Epoch                = 54,
+	Describe_Quorum                 = 55,
+	Alter_Partition                 = 56,
+	Update_Features                 = 57,
+	Envelope                        = 58,
+	Fetch_Snapshot                  = 59,
+	Describe_Cluster                = 60,
+	Describe_Producers              = 61,
+	Broker_Registration             = 62,
+	Broker_Heartbeat                = 63,
+	Unregister_Broker               = 64,
+	Describe_Transactions           = 65,
+	List_Transactions               = 66,
+	Allocate_Producer_Ids           = 67,
+	Consumer_Group_Heartbeat        = 68,
+	Consumer_Group_Describe         = 69,
+	Controller_Registration         = 70,
+	Get_Telemetry_Subscriptions     = 71,
+	Push_Telemetry                  = 72,
+	Assign_Replicas_To_Dirs         = 73,
+	List_Client_Metrics_Resources   = 74,
+	Describe_Topic_Partitions       = 75,
+	Add_Raft_Voter                  = 80,
+	Remove_Raft_Voter               = 81,
 }
 
 // api_key_name returns the canonical name of the API key as documented in the
@@ -133,6 +159,32 @@ api_key_name :: proc(k: Api_Key, allocator := context.allocator) -> string {
 	case .Alter_Client_Quotas:             return "AlterClientQuotas"
 	case .Describe_User_Scram_Credentials: return "DescribeUserScramCredentials"
 	case .Alter_User_Scram_Credentials:    return "AlterUserScramCredentials"
+	case .Vote:                            return "Vote"
+	case .Begin_Quorum_Epoch:              return "BeginQuorumEpoch"
+	case .End_Quorum_Epoch:                return "EndQuorumEpoch"
+	case .Describe_Quorum:                 return "DescribeQuorum"
+	case .Alter_Partition:                 return "AlterPartition"
+	case .Update_Features:                 return "UpdateFeatures"
+	case .Envelope:                        return "Envelope"
+	case .Fetch_Snapshot:                  return "FetchSnapshot"
+	case .Describe_Cluster:                return "DescribeCluster"
+	case .Describe_Producers:              return "DescribeProducers"
+	case .Broker_Registration:             return "BrokerRegistration"
+	case .Broker_Heartbeat:                return "BrokerHeartbeat"
+	case .Unregister_Broker:               return "UnregisterBroker"
+	case .Describe_Transactions:           return "DescribeTransactions"
+	case .List_Transactions:               return "ListTransactions"
+	case .Allocate_Producer_Ids:           return "AllocateProducerIds"
+	case .Consumer_Group_Heartbeat:        return "ConsumerGroupHeartbeat"
+	case .Consumer_Group_Describe:         return "ConsumerGroupDescribe"
+	case .Controller_Registration:         return "ControllerRegistration"
+	case .Get_Telemetry_Subscriptions:     return "GetTelemetrySubscriptions"
+	case .Push_Telemetry:                  return "PushTelemetry"
+	case .Assign_Replicas_To_Dirs:         return "AssignReplicasToDirs"
+	case .List_Client_Metrics_Resources:   return "ListClientMetricsResources"
+	case .Describe_Topic_Partitions:       return "DescribeTopicPartitions"
+	case .Add_Raft_Voter:                  return "AddRaftVoter"
+	case .Remove_Raft_Voter:               return "RemoveRaftVoter"
 	}
 	return fmt.aprintf("%d", i16(k), allocator = allocator)
 }
@@ -551,6 +603,127 @@ write_compact_array_len :: proc(w: ^Wire_Writer, n: int, is_null: bool = false) 
 		return
 	}
 	write_uvarint(w, u64(n) + 1)
+}
+
+// read_tagged_fields reads the KIP-482 tagged-fields trailer every
+// flexible-encoded request/response carries. The trailer is a uvarint
+// count followed by that many (tag uvarint, length uvarint, length
+// bytes) triples. We silently skip every tag — that is the
+// forward-compatibility contract the spec defines for clients that do
+// not recognize a particular extension.
+read_tagged_fields :: proc(r: ^Wire_Reader) -> Wire_Error {
+	n := read_uvarint(r) or_return
+	for _ in 0 ..< n {
+		_ = read_uvarint(r) or_return // tag
+		tag_len := read_uvarint(r) or_return
+		_ = read_n(r, int(tag_len)) or_return
+	}
+	return .None
+}
+
+// write_empty_tagged_fields emits the single uvarint zero that closes
+// every flexible-encoded message when the sender carries no
+// extensions. Senders that want to emit specific tagged fields drop
+// down to write_uvarint themselves and emit (tag, len, bytes) tuples
+// in tag-id order before the trailer; the kafka-odin client only
+// emits empty trailers today.
+write_empty_tagged_fields :: proc(w: ^Wire_Writer) {
+	write_uvarint(w, 0)
+}
+
+// read_uuid reads a fixed 16-byte topic UUID (KIP-516). UUIDs are
+// transmitted big-endian on the wire; we return them as a 16-byte
+// array the caller can compare directly.
+read_uuid :: proc(r: ^Wire_Reader) -> (id: [16]u8, err: Wire_Error) {
+	buf := read_n(r, 16) or_return
+	copy(id[:], buf)
+	return
+}
+
+// write_uuid emits a 16-byte topic UUID in the order the wire
+// expects.
+write_uuid :: proc(w: ^Wire_Writer, id: [16]u8) {
+	id := id
+	append(&w.buf, ..id[:])
+}
+
+// api_flexible_from returns the lowest version at which the supplied
+// API key switched to KIP-482 flexible encoding (compact strings /
+// compact arrays / tagged-field trailers). A returned value of -1
+// means the API never uses flexible encoding (SaslHandshake,
+// OffsetDelete v0-only, etc.). The cutoffs follow Apache Kafka's own
+// schema definitions; callers consult this from conn_write_request to
+// decide whether to emit the request header in its flexible form.
+api_flexible_from :: proc(k: Api_Key) -> i16 {
+	#partial switch k {
+	case .Produce:                         return 9
+	case .Fetch:                           return 12
+	case .List_Offsets:                    return 6
+	case .Metadata:                        return 9
+	case .Offset_Commit:                   return 8
+	case .Offset_Fetch:                    return 6
+	case .Find_Coordinator:                return 3
+	case .Join_Group:                      return 6
+	case .Heartbeat:                       return 4
+	case .Leave_Group:                     return 4
+	case .Sync_Group:                      return 4
+	case .Describe_Groups:                 return 5
+	case .List_Groups:                     return 3
+	case .Sasl_Handshake:                  return -1
+	case .Api_Versions:                    return 3
+	case .Create_Topics:                   return 5
+	case .Delete_Topics:                   return 4
+	case .Delete_Records:                  return 2
+	case .Init_Producer_Id:                return 2
+	case .Offset_For_Leader_Epoch:         return 4
+	case .Add_Partitions_To_Txn:           return 3
+	case .Add_Offsets_To_Txn:              return 3
+	case .End_Txn:                         return 3
+	case .Write_Txn_Markers:               return 1
+	case .Txn_Offset_Commit:               return 3
+	case .Describe_Acls:                   return 2
+	case .Create_Acls:                     return 2
+	case .Delete_Acls:                     return 2
+	case .Describe_Configs:                return 4
+	case .Alter_Configs:                   return 2
+	case .Alter_Replica_Log_Dirs:          return 2
+	case .Describe_Log_Dirs:               return 2
+	case .Sasl_Authenticate:               return 2
+	case .Create_Partitions:               return 2
+	case .Delete_Groups:                   return 2
+	case .Elect_Leaders:                   return 2
+	case .Incremental_Alter_Configs:       return 1
+	case .Alter_Partition_Reassignments:   return 0
+	case .List_Partition_Reassignments:    return 0
+	case .Offset_Delete:                   return -1
+	case .Describe_Client_Quotas:          return 1
+	case .Alter_Client_Quotas:             return 1
+	case .Describe_User_Scram_Credentials: return 0
+	case .Alter_User_Scram_Credentials:    return 0
+	case .Vote, .Begin_Quorum_Epoch, .End_Quorum_Epoch,
+	     .Describe_Quorum, .Alter_Partition, .Update_Features,
+	     .Envelope, .Fetch_Snapshot, .Describe_Cluster,
+	     .Describe_Producers, .Broker_Registration, .Broker_Heartbeat,
+	     .Unregister_Broker, .Describe_Transactions, .List_Transactions,
+	     .Allocate_Producer_Ids, .Consumer_Group_Heartbeat,
+	     .Consumer_Group_Describe, .Controller_Registration,
+	     .Get_Telemetry_Subscriptions, .Push_Telemetry,
+	     .Assign_Replicas_To_Dirs, .List_Client_Metrics_Resources,
+	     .Describe_Topic_Partitions, .Add_Raft_Voter,
+	     .Remove_Raft_Voter:
+		// Every API introduced in Kafka 3.x / 4.x is flexible from
+		// v0 — they had no pre-KIP-482 history to maintain.
+		return 0
+	}
+	return -1
+}
+
+// api_is_flexible reports whether the (api_key, version) combination
+// uses KIP-482 flexible encoding. Convenience wrapper over
+// api_flexible_from for sites that just want a yes/no.
+api_is_flexible :: proc(k: Api_Key, version: i16) -> bool {
+	min := api_flexible_from(k)
+	return min >= 0 && version >= min
 }
 
 // wire_error_string returns a short human-readable description of a Wire_Error.
