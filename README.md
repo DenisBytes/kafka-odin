@@ -109,41 +109,87 @@ Each is wrapped through the generic `Balancer` type so they all plug into the Wr
 
 ### Compression
 
-`Compression` carries the wire-level codec id and `codec_for(c)` returns the matching `Codec`. The current
+`Compression` carries the wire-level codec id and `codec_for(c)` returns the matching `Codec`. The default
 state of each codec:
 
 | Codec   | Compress     | Decompress | Notes                                              |
 |---------|--------------|------------|----------------------------------------------------|
 | None    | passthrough  | passthrough| always available                                   |
 | Gzip    | unsupported  | yes        | wraps `core:compress/gzip` for decode              |
-| Snappy  | unsupported  | unsupported| awaits Phase 4 FFI bindings                        |
-| Lz4     | unsupported  | unsupported| awaits Phase 4 FFI bindings                        |
-| Zstd    | unsupported  | unsupported| awaits Phase 4 FFI bindings                        |
+| Snappy  | unsupported  | unsupported| opt-in FFI in `compress/snappy`                    |
+| Lz4     | unsupported  | unsupported| opt-in FFI in `compress/lz4`                       |
+| Zstd    | unsupported  | unsupported| opt-in FFI in `compress/zstd`                      |
 
-A Reader can already decode gzip'd topics produced by any other client.
+A Reader can already decode gzip'd topics produced by any other client. To wire the FFI codecs in, register
+your own Codec at startup:
+
+```odin
+import "kafka-odin/compress/snappy"
+import kafka "kafka-odin/kafka"
+
+kafka.codec_register(.Snappy, kafka.Codec {
+    code = .Snappy,
+    name = "snappy",
+    compress   = proc(src: []u8, alloc: mem.Allocator) -> ([]u8, kafka.Codec_Error) {
+        dst, ok := snappy.compress(src, alloc)
+        return dst, ok ? .None : .Compression_Failed
+    },
+    decompress = proc(src: []u8, alloc: mem.Allocator) -> ([]u8, kafka.Codec_Error) {
+        dst, ok := snappy.decompress(src, alloc)
+        return dst, ok ? .None : .Decompression_Failed
+    },
+})
+```
+
+The same shape works for `compress/lz4` and `compress/zstd`; each opt-in package adds its respective
+C-library dependency only when imported.
 
 ## SASL Support
 
-The SASL framework is in place via a `Mechanism` interface and the `conn_sasl_authenticate` driver. `Sasl_Plain`
-is the first concrete mechanism; SCRAM-SHA-256 / SCRAM-SHA-512 require PBKDF2-HMAC building blocks and are
-deferred. `Sasl_Plain` assumes the underlying connection is TLS-encrypted because PLAIN transmits the password
-in the clear.
+The SASL framework runs through a `Mechanism` vtable and the `conn_sasl_authenticate` driver.
+Three concrete mechanisms ship:
+
+- `Sasl_Plain` for SASL/PLAIN. Transmits the password in the clear; deploy only over TLS-encrypted
+  connections.
+- `Sasl_Scram` for SASL/SCRAM-SHA-256 and SASL/SCRAM-SHA-512. The salted-challenge-response exchange never
+  transmits the password and is safe to use over PLAINTEXT listeners.
 
 ```odin
+// PLAIN
 plain := kafka.Sasl_Plain{username = "alice", password = "secret"}
 m := kafka.sasl_plain_to_mechanism(&plain)
-if err := kafka.conn_sasl_authenticate(conn, &m); err != nil {
-    log.errorf("auth failed: %v", err)
-}
+kafka.conn_sasl_authenticate(conn, &m)
+
+// SCRAM-SHA-256
+scram := kafka.sasl_scram_sha256("alice", "secret")
+defer kafka.sasl_scram_destroy(&scram)
+m := kafka.sasl_scram_to_mechanism(&scram)
+kafka.conn_sasl_authenticate(conn, &m)
 ```
 
 ## TLS Support
 
-TLS lands in Phase 4 via FFI bindings to OpenSSL. The current `Dialer` is PLAINTEXT-only.
+The `kafka/tls` opt-in package provides OpenSSL FFI bindings and a `tls_dial_conn` that returns a
+fully-wired `^kafka.Conn` over an SSL-encrypted stream. Link with `-lssl` at build time; programs that
+do not import this package pay no OpenSSL dependency.
+
+```odin
+import "kafka-odin/kafka/tls"
+import kafka "kafka-odin/kafka"
+
+conn, err := tls.tls_dial_conn("broker.example.com:9093")
+if err != .None do return
+defer kafka.conn_close(conn)
+
+// Every kafka.conn_round_trip / Writer / Reader call now travels through SSL.
+```
+
+`Tls_Config` covers the common options: `skip_verify` for development, `ca_file` for a custom PEM bundle,
+`server_name` for an explicit SNI override.
 
 ## Examples
 
-Four runnable programs under `examples/` exercise the core APIs against a docker-compose broker:
+Five runnable programs under `examples/` exercise the core APIs against a docker-compose broker:
 
 ```bash
 docker compose up -d
@@ -151,6 +197,7 @@ odin run examples/api-versions
 odin run examples/metadata -- events
 odin run examples/producer -- localhost:9092 events 1
 odin run examples/consumer -- localhost:9092 events 0
+odin run examples/consumer-group -- localhost:9092 my-group events
 ```
 
 ## Repository layout
