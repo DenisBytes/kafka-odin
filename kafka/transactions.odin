@@ -45,6 +45,11 @@ conn_init_producer_id :: proc(
 		err = werr
 		return
 	}
+	// The InitProducerId response carries no owned allocations today,
+	// but defer the destroy anyway so this site stays symmetric with the
+	// other transaction helpers — a future schema bump that adds a
+	// string field will not silently leak.
+	defer initproducerid.response_destroy(&resp)
 	if resp.error_code != 0 {
 		err = Error(resp.error_code)
 		return

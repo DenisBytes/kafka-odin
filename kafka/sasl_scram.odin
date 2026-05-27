@@ -217,6 +217,10 @@ sasl_scram_verify_server :: proc(s: ^Sasl_Scram, server_final: []u8) -> Conn_Err
 	}
 	got := string(server_final[2:])
 	want := s.server_signature_b64
+	// A length mismatch is publicly inferable from the hash variant
+	// chosen during SaslHandshake (44 base64 chars for SHA-256, 88 for
+	// SHA-512), so a timing-distinguishable early exit here only leaks
+	// information the network observer already has.
 	if len(got) != len(want) {
 		return Net_Error.Invalid_Response
 	}
