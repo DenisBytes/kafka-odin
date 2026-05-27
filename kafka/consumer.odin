@@ -1,21 +1,27 @@
 package kafka
 
 import "core:mem"
+import "core:sync"
+import "core:thread"
+import "core:time"
 
 // Consumer is the high-level facade over Consumer_Group + a per-partition
 // Reader fan-out. It hides the join / sync / heartbeat / fetch loop
 // behind a single consumer_read_message procedure.
 //
-// The current Phase 3 Consumer is single-threaded: callers drive the
-// fetch loop themselves and are responsible for periodically calling
-// consumer_heartbeat to keep the membership alive (recommended cadence
-// is session_timeout_ms / 3). A future commit can spawn a background
-// heartbeat thread.
+// Callers drive consumer_read_message themselves but can offload the
+// session-keeping Heartbeat round-trip to a background thread by
+// calling consumer_start_heartbeat. The thread is stopped by either
+// consumer_stop_heartbeat or consumer_close (which calls it).
 Consumer :: struct {
 	cg:        ^Consumer_Group,
 	readers:   []^Reader,
 	cursor:    int,
 	allocator: mem.Allocator,
+
+	heartbeat_thread: ^thread.Thread,
+	heartbeat_stop:   bool,
+	heartbeat_period: time.Duration,
 }
 
 // consumer_make wires up a Consumer_Group + the underlying Readers in
@@ -45,17 +51,63 @@ consumer_make :: proc(
 
 // consumer_destroy releases the Consumer, every Reader it owns, and
 // the underlying Consumer_Group. Does not close the Conn; that
-// belongs to the caller.
+// belongs to the caller. Stops the background heartbeat thread if
+// one is running.
 consumer_destroy :: proc(c: ^Consumer) {
 	if c == nil {
 		return
 	}
+	consumer_stop_heartbeat(c)
 	for r in c.readers {
 		reader_destroy(r)
 	}
 	delete(c.readers, c.allocator)
 	consumer_group_destroy(c.cg)
 	free(c, c.allocator)
+}
+
+// consumer_start_heartbeat spawns a thread that sends one Heartbeat to
+// the group coordinator every period until consumer_stop_heartbeat (or
+// consumer_close, which calls it) is invoked.
+//
+// period should be roughly session_timeout_ms / 3 so the coordinator
+// keeps the membership alive between message reads. The background
+// thread surfaces heartbeat errors by storing them in cg.conn's
+// closed bit (which consumer_read_message picks up via its underlying
+// Reader); a more elaborate signalling channel can land later.
+consumer_start_heartbeat :: proc(c: ^Consumer, period := 3 * time.Second) {
+	if c.heartbeat_thread != nil {
+		return
+	}
+	c.heartbeat_period = period
+	sync.atomic_store(&c.heartbeat_stop, false)
+	c.heartbeat_thread = thread.create_and_start_with_poly_data(c, consumer_heartbeat_loop)
+}
+
+// consumer_stop_heartbeat asks the heartbeat thread to exit and joins
+// it. Safe to call when no heartbeat thread is running.
+consumer_stop_heartbeat :: proc(c: ^Consumer) {
+	if c.heartbeat_thread == nil {
+		return
+	}
+	sync.atomic_store(&c.heartbeat_stop, true)
+	thread.join(c.heartbeat_thread)
+	thread.destroy(c.heartbeat_thread)
+	c.heartbeat_thread = nil
+}
+
+@(private)
+consumer_heartbeat_loop :: proc(c: ^Consumer) {
+	for !sync.atomic_load(&c.heartbeat_stop) {
+		_ = consumer_heartbeat(c)
+		// Sleep in 50ms slices so consumer_stop_heartbeat returns
+		// promptly even when heartbeat_period is large.
+		elapsed: time.Duration = 0
+		for elapsed < c.heartbeat_period && !sync.atomic_load(&c.heartbeat_stop) {
+			time.sleep(50 * time.Millisecond)
+			elapsed += 50 * time.Millisecond
+		}
+	}
 }
 
 // consumer_start runs the full rebalance (join + optional lead + sync)
