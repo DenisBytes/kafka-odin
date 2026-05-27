@@ -28,23 +28,42 @@ Codec_Error :: enum {
 }
 
 // codec_for returns the registered Codec for c. The returned pointer is
-// stable for the lifetime of the process; do not mutate it. Returns nil
-// if c is unsupported.
+// stable for the lifetime of the process; do not mutate the Codec
+// struct it points at. Returns nil if c is unsupported.
+//
+// codec_for first consults any caller-installed codec from codec_register;
+// only when no override has been registered does it fall through to the
+// built-in codecs (None, Gzip-decompress) and the Unsupported stubs that
+// cover the codecs awaiting FFI integration.
 codec_for :: proc(c: proto.Compression) -> ^Codec {
 	switch c {
-	case .None: return &codec_none
-	case .Gzip: return &codec_gzip
-	case .Snappy, .Lz4, .Zstd:
-		// Stubs return Unsupported until Phase 4 FFI bindings land.
-		switch c {
-		case .Snappy: return &codec_snappy
-		case .Lz4:    return &codec_lz4
-		case .Zstd:   return &codec_zstd
-		case .None, .Gzip:
-			// unreachable
-		}
+	case .None:   return &codec_none
+	case .Gzip:   return &codec_gzip
+	case .Snappy: return &codec_snappy
+	case .Lz4:    return &codec_lz4
+	case .Zstd:   return &codec_zstd
 	}
 	return nil
+}
+
+// codec_register installs codec as the implementation for c. The
+// supplied Codec replaces the built-in entry returned by future
+// codec_for calls; programs that need snappy / lz4 / zstd / a
+// stream-compressed gzip do this once at startup with codecs
+// constructed against compress/<algo>'s FFI bindings.
+//
+// codec_register copies the Codec by value; the caller may pass a
+// stack-allocated literal. Threadsafety: the registry is meant to be
+// populated before any Conn is dialed; concurrent register calls are
+// undefined behavior.
+codec_register :: proc(c: proto.Compression, codec: Codec) {
+	switch c {
+	case .None:   codec_none   = codec
+	case .Gzip:   codec_gzip   = codec
+	case .Snappy: codec_snappy = codec
+	case .Lz4:    codec_lz4    = codec
+	case .Zstd:   codec_zstd   = codec
+	}
 }
 
 @(private)

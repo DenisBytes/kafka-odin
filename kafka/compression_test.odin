@@ -54,3 +54,26 @@ test_gzip_codec_compress_is_not_supported :: proc(t: ^testing.T) {
 	_, err := c.compress([]u8{1, 2, 3})
 	testing.expectf(t, err == .Unsupported, "expected Unsupported, got %v", err)
 }
+
+@(test)
+test_codec_register_overrides_default :: proc(t: ^testing.T) {
+	// Save the default so we can restore it for subsequent tests.
+	saved := codec_for(.Snappy)^
+	defer codec_register(.Snappy, saved)
+
+	stub := Codec {
+		code = .Snappy,
+		name = "test-snappy",
+		compress   = none_passthrough,
+		decompress = none_passthrough,
+	}
+	codec_register(.Snappy, stub)
+
+	got := codec_for(.Snappy)
+	testing.expect(t, got != nil && got.name == "test-snappy", "register did not take effect")
+
+	enc, err := got.compress([]u8{1, 2, 3})
+	defer delete(enc)
+	testing.expect(t, err == .None, "compress")
+	testing.expect(t, len(enc) == 3, "stub compress should pass through")
+}
