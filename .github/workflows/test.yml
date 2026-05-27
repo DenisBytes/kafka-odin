@@ -19,3 +19,36 @@ jobs:
         run: odin version
       - name: make test
         run: make test
+
+  integration:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        kafka-version:
+          - "2.7.0"
+          - "2.8.1"
+          - "3.7.0"
+    env:
+      KAFKA_VERSION: ${{ matrix.kafka-version }}
+      KAFKA_BROKERS: "localhost:9092"
+      KAFKA_SKIP_NETTEST: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Odin
+        uses: laytan/setup-odin@v2
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          release: nightly
+      - name: Start Kafka
+        run: |
+          export KAFKA_VERSION="$KAFKA_VERSION"
+          sed -i "s|bitnamilegacy/kafka:3.7.0|bitnamilegacy/kafka:${KAFKA_VERSION}|" docker-compose.yml
+          docker compose up -d
+      - name: Wait for Kafka
+        run: ./scripts/wait-for-kafka.sh
+      - name: Run integration tests
+        run: KAFKA_INTEGRATION=1 make test
+      - name: Capture Kafka logs on failure
+        if: failure()
+        run: docker compose logs kafka
