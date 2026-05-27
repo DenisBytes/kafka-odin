@@ -9,7 +9,7 @@ import "core:time"
 import proto "../protocol"
 
 // Server_Mode controls how loopback_listener_proc responds to the client.
-@(private="file")
+@(private)
 Server_Mode :: enum {
 	Echo,                  // echo the request's correlation id back with response_body
 	Hang,                  // accept then sleep without responding
@@ -21,7 +21,7 @@ Server_Mode :: enum {
 // The server side handles exactly one client connection on a single thread
 // per listener instance. All fields are produced before the thread starts
 // (endpoint) or read only after thread.join (received, correlation_id).
-@(private="file")
+@(private)
 Loopback_Listener :: struct {
 	listener: net.TCP_Socket,
 	endpoint: net.Endpoint,
@@ -34,7 +34,7 @@ Loopback_Listener :: struct {
 	correlation_id: i32,
 }
 
-@(private="file")
+@(private)
 loopback_listener_make :: proc(response_body: []u8, mode := Server_Mode.Echo) -> ^Loopback_Listener {
 	l := new(Loopback_Listener)
 	l.response_body = response_body
@@ -57,7 +57,7 @@ loopback_listener_make :: proc(response_body: []u8, mode := Server_Mode.Echo) ->
 	return l
 }
 
-@(private="file")
+@(private)
 loopback_listener_destroy :: proc(l: ^Loopback_Listener) {
 	if l == nil {
 		return
@@ -71,12 +71,12 @@ loopback_listener_destroy :: proc(l: ^Loopback_Listener) {
 	free(l)
 }
 
-@(private="file")
+@(private)
 loopback_listener_serve :: proc(l: ^Loopback_Listener) {
 	l.thread = thread.create_and_start_with_poly_data(l, loopback_listener_proc)
 }
 
-@(private="file")
+@(private)
 loopback_listener_proc :: proc(l: ^Loopback_Listener) {
 	client, _, aerr := net.accept_tcp(l.listener)
 	if aerr != nil {
