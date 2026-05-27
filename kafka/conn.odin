@@ -36,12 +36,35 @@ Net_Error :: enum {
 	Correlation_Mismatch,
 }
 
-// Conn represents a single TCP connection to a Kafka broker.
+// Conn_IO is the I/O vtable Conn calls into for send / recv / close /
+// set-timeout. The default vtable funnels straight through to
+// core:net.send_tcp / recv_tcp; the kafka/tls package provides an
+// alternative vtable that wraps SSL_read / SSL_write so a Conn can run
+// over a TLS-encrypted socket transparently.
+//
+// user_data is passed back into each procedure so concrete I/O
+// implementations can stash whatever state they need (a TCP socket,
+// an SSL handle, a Tls_Stream pointer, etc.). All four procs must be
+// non-nil; conn_make populates them with the plain-TCP defaults.
+Conn_IO :: struct {
+	user_data:   rawptr,
+	send:        proc(user_data: rawptr, buf: []u8) -> (n: int, err: Net_Error),
+	recv:        proc(user_data: rawptr, buf: []u8) -> (n: int, err: Net_Error),
+	close:       proc(user_data: rawptr),
+	set_timeout: proc(user_data: rawptr, read_d, write_d: time.Duration),
+}
+
+// Conn represents a single connection to a Kafka broker.
 //
 // Conn implements the wire-level request/response framing used by every
 // Kafka API: each request is prefixed with its length and tagged with a
 // correlation id that the broker echoes back on the response, allowing the
 // reader to match a response to the request that produced it.
+//
+// The underlying I/O channel is abstracted behind the Conn_IO vtable: by
+// default it wraps a raw TCP socket via core:net, but the kafka/tls
+// package can swap in an SSL-aware vtable so the same framing code drives
+// a TLS-encrypted stream.
 //
 // Conn is safe to use from multiple goroutines but does not multiplex
 // in-flight requests: a single mutex (mu) is held across each full
@@ -49,15 +72,19 @@ Net_Error :: enum {
 // split the lock and add upstream's mismatch-retry path once we need to
 // pipeline requests on one connection.
 Conn :: struct {
+	// socket holds the raw TCP_Socket when the default Conn_IO is in
+	// use. TLS-backed Conns leave socket = 0 and stash the SSL handle
+	// inside io.user_data instead.
 	socket: net.TCP_Socket,
+	io:     Conn_IO,
 
 	mu:             sync.Mutex,
 	correlation_id: i32,
 
 	client_id: string,
 
-	// Deadlines applied to the underlying socket as Receive_Timeout /
-	// Send_Timeout. Zero means "use DEFAULT_*_TIMEOUT".
+	// Deadlines applied via io.set_timeout when populated. Zero means
+	// "use DEFAULT_*_TIMEOUT".
 	read_deadline:  time.Duration,
 	write_deadline: time.Duration,
 
@@ -76,6 +103,33 @@ conn_make :: proc(
 ) -> ^Conn {
 	c := new(Conn, allocator)
 	c.socket = socket
+	c.io = Conn_IO {
+		user_data   = rawptr(&c.socket),
+		send        = conn_plain_io_send,
+		recv        = conn_plain_io_recv,
+		close       = conn_plain_io_close,
+		set_timeout = conn_plain_io_set_timeout,
+	}
+	c.client_id = client_id
+	c.read_deadline = DEFAULT_READ_TIMEOUT
+	c.write_deadline = DEFAULT_WRITE_TIMEOUT
+	c.allocator = allocator
+	conn_apply_socket_timeouts(c)
+	return c
+}
+
+// conn_make_with_io wraps an arbitrary Conn_IO in a Conn. Callers that
+// own a TLS-encrypted stream (or any other custom transport) populate
+// the vtable themselves and pass it here; the framing layer routes
+// every request through io.send / io.recv exactly the same way it
+// drives a plain TCP socket.
+conn_make_with_io :: proc(
+	io: Conn_IO,
+	client_id := DEFAULT_CLIENT_ID,
+	allocator := context.allocator,
+) -> ^Conn {
+	c := new(Conn, allocator)
+	c.io = io
 	c.client_id = client_id
 	c.read_deadline = DEFAULT_READ_TIMEOUT
 	c.write_deadline = DEFAULT_WRITE_TIMEOUT
@@ -94,17 +148,19 @@ conn_close :: proc(c: ^Conn) {
 	free(c, c.allocator)
 }
 
-// conn_close_socket shuts the socket down without freeing the surrounding
-// Conn. Internal callers use it on an unrecoverable wire-protocol error
-// so the public conn_round_trip path can leave the Conn pointer usable for
-// the caller's final conn_close.
+// conn_close_socket shuts the I/O channel down without freeing the
+// surrounding Conn. Internal callers use it on an unrecoverable
+// wire-protocol error so the public conn_round_trip path can leave the
+// Conn pointer usable for the caller's final conn_close.
 @(private)
 conn_close_socket :: proc(c: ^Conn) {
 	if c.closed {
 		return
 	}
 	c.closed = true
-	net.close(c.socket)
+	if c.io.close != nil {
+		c.io.close(c.io.user_data)
+	}
 }
 
 // conn_set_read_deadline sets the maximum wall-clock duration a single
@@ -206,21 +262,16 @@ conn_write_request :: proc(
 	return conn_send_all(c, proto.wire_writer_bytes(&w))
 }
 
-// conn_send_all writes buf to the socket, looping until every byte is sent
-// or the socket reports an error. core:net.send_tcp may return short on a
-// partial write; the kafka wire format does not tolerate truncation. EINTR
-// is retried transparently; EAGAIN on a blocking socket indicates that
-// SO_SNDTIMEO expired and is surfaced as .Timeout.
+// conn_send_all writes buf through c.io.send, looping until every byte
+// is sent or the io returns an error. The kafka wire format does not
+// tolerate truncation, so short writes loop transparently.
 @(private)
 conn_send_all :: proc(c: ^Conn, buf: []u8) -> Net_Error {
 	sent := 0
 	for sent < len(buf) {
-		n, serr := net.send_tcp(c.socket, buf[sent:])
-		#partial switch serr {
-		case .None:        // fall through
-		case .Interrupted: continue
-		case:
-			return conn_classify_send_error(serr)
+		n, err := c.io.send(c.io.user_data, buf[sent:])
+		if err != .None {
+			return err
 		}
 		if n == 0 {
 			return .Closed
@@ -273,20 +324,16 @@ conn_read_response :: proc(c: ^Conn, expected_correlation: i32) -> (payload: []u
 	return
 }
 
-// conn_recv_all reads exactly len(buf) bytes from the socket, looping as
-// needed across short reads. EINTR is retried transparently; EAGAIN on a
-// blocking socket indicates that SO_RCVTIMEO expired and is surfaced as
-// .Timeout.
+// conn_recv_all reads exactly len(buf) bytes from c.io.recv, looping as
+// needed across short reads. The kafka wire format requires every
+// requested byte before the caller can decode further.
 @(private)
 conn_recv_all :: proc(c: ^Conn, buf: []u8) -> Net_Error {
 	got := 0
 	for got < len(buf) {
-		n, rerr := net.recv_tcp(c.socket, buf[got:])
-		#partial switch rerr {
-		case .None:        // fall through
-		case .Interrupted: continue
-		case:
-			return conn_classify_recv_error(rerr)
+		n, err := c.io.recv(c.io.user_data, buf[got:])
+		if err != .None {
+			return err
 		}
 		if n == 0 {
 			return .Closed
@@ -298,6 +345,9 @@ conn_recv_all :: proc(c: ^Conn, buf: []u8) -> Net_Error {
 
 @(private)
 conn_apply_socket_timeouts :: proc(c: ^Conn) {
+	if c.io.set_timeout == nil {
+		return
+	}
 	rd := c.read_deadline
 	if rd == 0 {
 		rd = DEFAULT_READ_TIMEOUT
@@ -306,8 +356,51 @@ conn_apply_socket_timeouts :: proc(c: ^Conn) {
 	if wd == 0 {
 		wd = DEFAULT_WRITE_TIMEOUT
 	}
-	_ = net.set_option(c.socket, .Receive_Timeout, rd)
-	_ = net.set_option(c.socket, .Send_Timeout, wd)
+	c.io.set_timeout(c.io.user_data, rd, wd)
+}
+
+// conn_plain_io_* are the default Conn_IO procs that drive a raw
+// TCP socket through core:net. They look up the socket from
+// user_data (a ^net.TCP_Socket) so the same Conn struct can host
+// either this implementation or a TLS-backed one without conditional
+// branches in the framing layer.
+@(private)
+conn_plain_io_send :: proc(user_data: rawptr, buf: []u8) -> (int, Net_Error) {
+	socket := (^net.TCP_Socket)(user_data)^
+	for {
+		n, serr := net.send_tcp(socket, buf)
+		#partial switch serr {
+		case .None:        return n, .None
+		case .Interrupted: continue
+		case:              return n, conn_classify_send_error(serr)
+		}
+	}
+}
+
+@(private)
+conn_plain_io_recv :: proc(user_data: rawptr, buf: []u8) -> (int, Net_Error) {
+	socket := (^net.TCP_Socket)(user_data)^
+	for {
+		n, rerr := net.recv_tcp(socket, buf)
+		#partial switch rerr {
+		case .None:        return n, .None
+		case .Interrupted: continue
+		case:              return n, conn_classify_recv_error(rerr)
+		}
+	}
+}
+
+@(private)
+conn_plain_io_close :: proc(user_data: rawptr) {
+	socket := (^net.TCP_Socket)(user_data)^
+	net.close(socket)
+}
+
+@(private)
+conn_plain_io_set_timeout :: proc(user_data: rawptr, read_d, write_d: time.Duration) {
+	socket := (^net.TCP_Socket)(user_data)^
+	_ = net.set_option(socket, .Receive_Timeout, read_d)
+	_ = net.set_option(socket, .Send_Timeout, write_d)
 }
 
 @(private)
