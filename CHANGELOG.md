@@ -45,22 +45,35 @@ All notable changes to this project will be documented in this file.
   through the `Conn_Error` union along with transport (`Net_Error`),
   wire-format (`proto.Wire_Error`), and consume-side (`Reader_Error`)
   variants.
-- Runnable `examples/` covering api-versions, metadata, producer, and
-  consumer.
+- Subscription / Assignment payload codec used by JoinGroup and
+  SyncGroup, plus a `Range` group-level assigner with the canonical
+  even-split / uneven-extras / partial-subscription regression cases.
+- `Consumer_Group` orchestrator composing the join / lead / sync /
+  heartbeat / commit / leave lifecycle over the underlying protocol
+  packages.
+- `Sasl_Scram` SCRAM-SHA-256 and SCRAM-SHA-512 mechanisms backed by
+  `core:crypto`'s PBKDF2 + HMAC, validated against the RFC 7677
+  worked example.
+- `writer_make_auto` and on-demand partition-count discovery via
+  Metadata so callers no longer have to pre-feed a partition count.
+- Runnable `examples/` covering api-versions, metadata, producer,
+  consumer, and consumer-group.
 - GitHub Actions `lint` and `test` workflows running `make check` and
   `make test` against the pinned Odin nightly.
 
 ### Deferred
 
-- Auto-discovery of partition count / leader broker in `Writer` and
-  `Reader` (planned alongside the per-call `Transport.round_trip`).
+- Reader-side leader rediscovery on a NotLeaderForPartition fetch
+  error (Writer already auto-discovers the partition count; Reader
+  still expects a Conn pointed at the partition leader).
 - Batching, async mode, retries, and idempotent producer in `Writer`.
-- High-level `Consumer_Group` orchestrating the existing
-  joingroup / syncgroup / heartbeat / leavegroup helpers.
+- A higher-level Consumer that wraps `Consumer_Group`'s rebalance /
+  heartbeat / fetch loop into a single `read_message` procedure.
+- Non-range group assigners (round-robin, sticky, cooperative-sticky).
 - Compact / flexible request encodings used by the newest version of
   several APIs (joingroup v6+, createtopics v5+, etc.).
 - TLS via FFI to OpenSSL.
-- SCRAM-SHA-256 / SCRAM-SHA-512 mechanisms.
-- Compression encoders for gzip / snappy / lz4 / zstd.
+- Compression encoders for gzip / snappy / lz4 / zstd; snappy / lz4 /
+  zstd decoders.
 - The long tail of admin APIs (describeconfigs, alterconfigs, ACLs,
   quotas, scram-credentials, electleaders, partition reassignments).
