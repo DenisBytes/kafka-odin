@@ -92,9 +92,10 @@ conn_join_group :: proc(
 		return
 	}
 	if resp.error_code != 0 {
+		code := resp.error_code
 		joingroup.response_destroy(&resp, allocator)
 		resp = {}
-		err = Error(resp.error_code)
+		err = Error(code)
 		return
 	}
 	return
@@ -124,9 +125,10 @@ conn_sync_group :: proc(
 		return
 	}
 	if resp.error_code != 0 {
+		code := resp.error_code
 		syncgroup.response_destroy(&resp, allocator)
 		resp = {}
-		err = Error(resp.error_code)
+		err = Error(code)
 		return
 	}
 	return
@@ -221,9 +223,10 @@ conn_offset_fetch :: proc(
 		return
 	}
 	if resp.error_code != 0 {
+		code := resp.error_code
 		offsetfetch.response_destroy(&resp, allocator)
 		resp = {}
-		err = Error(resp.error_code)
+		err = Error(code)
 		return
 	}
 	return

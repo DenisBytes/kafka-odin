@@ -120,9 +120,10 @@ conn_list_groups :: proc(
 		return
 	}
 	if resp.error_code != 0 {
+		code := resp.error_code
 		listgroups.response_destroy(&resp, allocator)
 		resp = {}
-		err = Error(resp.error_code)
+		err = Error(code)
 		return
 	}
 	return
@@ -350,9 +351,10 @@ conn_describe_acls :: proc(
 		return
 	}
 	if resp.error_code != 0 {
+		code := resp.error_code
 		describeacls.response_destroy(&resp, allocator)
 		resp = {}
-		err = Error(resp.error_code)
+		err = Error(code)
 		return
 	}
 	return
@@ -429,9 +431,10 @@ conn_elect_leaders :: proc(
 		return
 	}
 	if resp.error_code != 0 {
+		code := resp.error_code
 		electleaders.response_destroy(&resp, allocator)
 		resp = {}
-		err = Error(resp.error_code)
+		err = Error(code)
 		return
 	}
 	return

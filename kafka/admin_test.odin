@@ -7,6 +7,8 @@ import proto "../protocol"
 import "../protocol/createtopics"
 import "../protocol/deletetopics"
 import "../protocol/listgroups"
+import "../protocol/describeacls"
+import "../protocol/electleaders"
 
 @(test)
 test_conn_create_topics :: proc(t: ^testing.T) {
@@ -97,4 +99,91 @@ test_conn_list_groups :: proc(t: ^testing.T) {
 	defer listgroups.response_destroy(&resp)
 	testing.expectf(t, err == nil, "conn_list_groups: %v", err)
 	testing.expect(t, len(resp.groups) == 2, "groups")
+}
+
+@(test)
+test_conn_list_groups_surfaces_broker_error :: proc(t: ^testing.T) {
+	bw := proto.wire_writer_make()
+	defer proto.wire_writer_destroy(&bw)
+	expected := listgroups.Response{error_code = i16(Error.Cluster_Authorization_Failed)}
+	_ = listgroups.encode_response(&bw, &expected, 1)
+	body := make([]u8, len(proto.wire_writer_bytes(&bw)))
+	defer delete(body)
+	copy(body, proto.wire_writer_bytes(&bw))
+
+	l := loopback_listener_make(body)
+	testing.expect(t, l != nil, "loopback_listener_make")
+	defer loopback_listener_destroy(l)
+	loopback_listener_serve(l)
+
+	c, derr := dial(net.endpoint_to_string(l.endpoint, context.temp_allocator))
+	testing.expectf(t, derr == .None, "dial: %v", derr)
+	defer conn_close(c)
+
+	resp, err := conn_list_groups(c)
+	defer listgroups.response_destroy(&resp)
+	switch e in err {
+	case Error:
+		testing.expectf(t, e == .Cluster_Authorization_Failed, "got Error.%v", e)
+	case Net_Error, proto.Wire_Error, Reader_Error:
+		testing.expectf(t, false, "expected Error, got %v", err)
+	}
+}
+
+@(test)
+test_conn_describe_acls_surfaces_broker_error :: proc(t: ^testing.T) {
+	bw := proto.wire_writer_make()
+	defer proto.wire_writer_destroy(&bw)
+	expected := describeacls.Response{error_code = i16(Error.Cluster_Authorization_Failed)}
+	_ = describeacls.encode_response(&bw, &expected, 1)
+	body := make([]u8, len(proto.wire_writer_bytes(&bw)))
+	defer delete(body)
+	copy(body, proto.wire_writer_bytes(&bw))
+
+	l := loopback_listener_make(body)
+	testing.expect(t, l != nil, "loopback_listener_make")
+	defer loopback_listener_destroy(l)
+	loopback_listener_serve(l)
+
+	c, derr := dial(net.endpoint_to_string(l.endpoint, context.temp_allocator))
+	testing.expectf(t, derr == .None, "dial: %v", derr)
+	defer conn_close(c)
+
+	resp, err := conn_describe_acls(c, describeacls.ACL_Filter{})
+	defer describeacls.response_destroy(&resp)
+	switch e in err {
+	case Error:
+		testing.expectf(t, e == .Cluster_Authorization_Failed, "got Error.%v", e)
+	case Net_Error, proto.Wire_Error, Reader_Error:
+		testing.expectf(t, false, "expected Error, got %v", err)
+	}
+}
+
+@(test)
+test_conn_elect_leaders_surfaces_broker_error :: proc(t: ^testing.T) {
+	bw := proto.wire_writer_make()
+	defer proto.wire_writer_destroy(&bw)
+	expected := electleaders.Response{error_code = i16(Error.Cluster_Authorization_Failed)}
+	_ = electleaders.encode_response(&bw, &expected, 1)
+	body := make([]u8, len(proto.wire_writer_bytes(&bw)))
+	defer delete(body)
+	copy(body, proto.wire_writer_bytes(&bw))
+
+	l := loopback_listener_make(body)
+	testing.expect(t, l != nil, "loopback_listener_make")
+	defer loopback_listener_destroy(l)
+	loopback_listener_serve(l)
+
+	c, derr := dial(net.endpoint_to_string(l.endpoint, context.temp_allocator))
+	testing.expectf(t, derr == .None, "dial: %v", derr)
+	defer conn_close(c)
+
+	resp, err := conn_elect_leaders(c, electleaders.ELECTION_TYPE_PREFERRED, nil)
+	defer electleaders.response_destroy(&resp)
+	switch e in err {
+	case Error:
+		testing.expectf(t, e == .Cluster_Authorization_Failed, "got Error.%v", e)
+	case Net_Error, proto.Wire_Error, Reader_Error:
+		testing.expectf(t, false, "expected Error, got %v", err)
+	}
 }
